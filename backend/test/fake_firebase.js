@@ -36,6 +36,7 @@ const server = http.createServer((req, res) => {
     const parts = ['users', m[1], ...m[2].split('/')];
     if (req.method === 'PUT') { const parent = at(parts.slice(0, -1), true); parent[parts[parts.length - 1]] = strip(JSON.parse(body)); return send(200, JSON.parse(body)); }
     if (req.method === 'POST') { const o = at(parts, true); const k = pushId(); o[k] = strip(JSON.parse(body)); return send(200, { name: k }); }
+    if (req.method === 'DELETE') { const parent = at(parts.slice(0, -1), false); if (parent) delete parent[parts[parts.length - 1]]; return send(200, null); }
     let v = parts.reduce((o, p) => (o && typeof o === 'object' ? o[p] : undefined), tree);
     if (v === undefined) return send(200, null);
     if (u.searchParams.get('shallow') === 'true' && v && typeof v === 'object') return send(200, Object.fromEntries(Object.keys(v).map((k) => [k, true])));

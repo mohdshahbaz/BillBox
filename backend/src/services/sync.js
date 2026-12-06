@@ -465,8 +465,11 @@ async function syncCompany(cid) {
   const key = map()[cid];
   const d = db.openCompany(cid);
   if (!key || !d) return 0;
+  const bookInfo = await rtdb('GET', `books/${key}/info`);
+  // deleted from the sync account (on any device): stop syncing it here; the books on this device stay as they are
+  if (!bookInfo) { unlink(cid); return 0; }
   // merged into another book on another device: move there
-  const into = await rtdb('GET', `books/${key}/info/merged_into`);
+  const into = bookInfo.merged_into;
   if (into && into !== key) return follow(cid, key, into);
   if (!d.idBase) attach(cid, d);
   const sl = Number(getApp('sync_slot'));
@@ -540,6 +543,35 @@ function turnOff(cid) {
   return status(cid);
 }
 
+/** This device stops syncing company `cid` (its book is gone from the account): the books stay here, as a company of their own. */
+function unlink(cid) {
+  const m = map();
+  if (!m[cid]) return;
+  delete m[cid]; setMap(m);
+  detach(cid);
+}
+
+/**
+ * Delete a company from the sync account (Settings › Sync › Companies in your sync account › Delete): its book, with every
+ * change in it, is removed from the Firebase database. Devices that have the company keep their own books and stop
+ * syncing it (each notices on its next sync round). A device that has not brought the company home yet loses it.
+ */
+async function deleteRemote(cid, key) {
+  if (!key) throw new HttpError(400, 'Choose the company to delete.');
+  if (!/^[A-Za-z0-9_-]+$/.test(key)) throw new HttpError(400, 'That is not a company of this account.');
+  if (state.merging) throw new HttpError(409, 'A merge is still running. Wait a minute, then try again.');
+  const info = await rtdb('GET', `books/${key}/info`);
+  if (!info) throw new HttpError(404, 'That company is no longer in the sync account. Tap Look again.');
+  // wait for a sync round in progress, so it does not write the book back
+  if (state.running) await state.running.catch(() => {});
+  await rtdb('DELETE', `books/${key}`);
+  // this device's copies of it: syncing stops, the books stay
+  const here = Object.entries(map()).filter(([, v]) => v === key).map(([c]) => Number(c));
+  for (const c of here) unlink(c);
+  state.version++;
+  return { deleted: info.name || 'Company', unlinked: here, ...status(cid) };
+}
+
 /** Books of this account that are not on this device yet. */
 async function remote(cid) {
   const books = (await rtdb('GET', 'books', undefined, '&shallow=true')) || {};
@@ -554,7 +586,8 @@ async function remote(cid) {
   const mine = await mySlots();
   const kind = (n) => (/^darwin/.test(n) ? 'Mac' : /^iphone/i.test(n) ? 'iPhone' : /^android/.test(n) ? 'Android' : /^win32/.test(n) ? 'Windows' : /^linux/.test(n) ? 'Linux' : 'Device');
   for (const key of Object.keys(books)) {
-    const info = (await rtdb('GET', `books/${key}/info`)) || {};
+    const info = await rtdb('GET', `books/${key}/info`);
+    if (!info) continue;              // no name, nothing of the company left (a book deleted from the account)
     if (info.merged_into) continue;   // its changes were moved into another book (merge)
     const last = (await rtdb('GET', `books/${key}/log`, undefined, `&orderBy=${encodeURIComponent('"$key"')}&limitToLast=300`)) || {};
     const used = new Set();
@@ -816,4 +849,4 @@ function status(cid) {
 
 for (const [id, d] of db.openHandles()) attach(id, d);
 
-module.exports = { signIn, signOut, status, tick, turnOn, turnOff, remote, join, merge, attach, afterReplace, CONFIG, _state: state, pushTime, pushPrefix };
+module.exports = { signIn, signOut, status, tick, turnOn, turnOff, remote, join, merge, deleteRemote, attach, afterReplace, CONFIG, _state: state, pushTime, pushPrefix };

@@ -145,6 +145,25 @@ function device(name, port) {
     await both();
     assert.strictEqual((await q(B, "SELECT COUNT(*) n FROM categories WHERE name='After restore'"))[0].n, 1);
   });
+  await ok('a company deleted from the sync account leaves the account; every device keeps its own books and stops syncing', async () => {
+    const mapOf = (dev) => dev.run("const r = db.registry.prepare(\"SELECT value FROM app_settings WHERE key='sync_map'\").get(); return r ? JSON.parse(r.value) : {}");
+    const key = (await A.run('return S.remote(db.firstCompanyId())')).books[0].key;
+    await assert.rejects(A.run("return S.deleteRemote(db.firstCompanyId(), '../x')"), /not a company of this account/);
+    const bCid = Number(Object.keys(await mapOf(B))[0]);
+    const count = (dev, cid, sql) => dev.run(`return db.withCompany(${cid}, () => db.prepare(${JSON.stringify(sql)}).get().n)`);
+    const before = await count(B, bCid, 'SELECT COUNT(*) n FROM items');
+    assert.ok(before > 0);
+    const r = await A.run(`return S.deleteRemote(db.firstCompanyId(), ${JSON.stringify(key)})`);
+    assert.ok(r.deleted && r.unlinked.length === 1 && !r.on, JSON.stringify(r));
+    assert.deepStrictEqual((await A.run('return S.remote(db.firstCompanyId())')).books, []);
+    await assert.rejects(A.run(`return S.deleteRemote(db.firstCompanyId(), ${JSON.stringify(key)})`), /no longer in the sync account/);
+    // B notices on its next round: sync is off for that company, its books are still there, and nothing is written back
+    await B.run('return S.tick()');
+    assert.deepStrictEqual(await mapOf(B), {});
+    assert.strictEqual(await count(B, bCid, 'SELECT COUNT(*) n FROM items'), before);
+    assert.strictEqual(await count(B, bCid, "SELECT COUNT(*) n FROM sqlite_master WHERE type='trigger' AND name LIKE 'bbsync_%'"), 0);
+    assert.deepStrictEqual((await B.run('return S.remote()')).books, []);
+  });
   await ok('turning sync off stops tracking and gives SQLite ids back', async () => {
     const s = await A.run("const c = db.firstCompanyId(); S.turnOff(c); return db.withCompany(c, () => Number(db.prepare(\"INSERT INTO categories(name) VALUES('local')\").run().lastInsertRowid))");
     assert.ok(s > 20000000, 'continues after the highest id'); // plain SQLite rowid

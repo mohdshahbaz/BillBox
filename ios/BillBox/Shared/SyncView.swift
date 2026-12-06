@@ -13,6 +13,7 @@ import SwiftUI
     @State private var loadedRemote = false
     @State private var canMerge = false
     @State private var mergeKey: String?
+    @State private var deleting: JSON?
 
     #if os(macOS)
     private let device = "Mac"
@@ -74,6 +75,14 @@ import SwiftUI
                             if b.bool("same_name") && canMerge { Button("Merge") { mergeKey = b.str("key") }.buttonStyle(.borderedProminent).disabled(busy) }
                             if b.bool("on_this_device") { Text("On this \(device)").font(.caption).foregroundStyle(.secondary) }
                             else { Button("Bring here") { Task { await join(b.str("key")) } }.disabled(busy) }
+                            // take the company out of the account (its cloud copy), after typing its name
+                            Menu {
+                                Button(role: .destructive) { deleting = b } label: { Label("Delete from sync account…", systemImage: "trash") }
+                            } label: { Image(systemName: "ellipsis.circle").imageScale(.large) }
+                            .disabled(busy)
+                            #if os(macOS)
+                            .menuStyle(.borderlessButton).fixedSize()
+                            #endif
                         }
                     }
                     if loadedRemote && remote.isEmpty { Text("No company is synced in this account yet.").foregroundStyle(.secondary) }
@@ -97,6 +106,9 @@ import SwiftUI
             Button("Cancel", role: .cancel) { mergeKey = nil }
         } message: {
             Text("Its bills, parties and stock changes go into the open copy, which every device then shares; the devices on that copy move over by themselves. A backup is made first.")
+        }
+        .sheet(item: $deleting) { b in
+            DeleteSyncedCompanySheet(book: b, device: device) { key in await deleteBook(key) }
         }
         .task(id: app.companyId) { await load() }
     }
@@ -144,6 +156,21 @@ import SwiftUI
         }
     }
 
+    /// Delete a company from the sync account: returns what went wrong (shown in the sheet), or nil when it is gone.
+    private func deleteBook(_ key: String) async -> String? {
+        busy = true; defer { busy = false }
+        do {
+            let r = try await API.obj("POST", "/sync/delete", body: ["key": key])
+            let here = ((r.raw["unlinked"] as? [Any])?.isEmpty == false)
+            s = r
+            app.notify("\(r.str("deleted")) is deleted from the sync account.\(here ? " It stays on this \(device), but is not synced any more." : "")")
+            await loadRemote()
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
     private func join(_ key: String) async {
         busy = true; defer { busy = false }
         await app.guarded {
@@ -153,5 +180,48 @@ import SwiftUI
             s = r
             await loadRemote()
         }
+    }
+}
+
+
+/// Settings › Sync › Companies in your sync account › Delete from sync account…: the company name has to be typed to confirm.
+/// Only the account's copy goes (Firebase); the books on each device stay where they are, and stop syncing.
+@MainActor struct DeleteSyncedCompanySheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let book: JSON
+    let device: String
+    let onDelete: (String) async -> String?
+    @State private var typed = ""
+    @State private var working = false
+    @State private var error = ""
+
+    private var name: String { book.str("name") }
+    private var matches: Bool { typed.trimmingCharacters(in: .whitespaces).lowercased() == name.trimmingCharacters(in: .whitespaces).lowercased() }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Delete \(name)\(book.str("fy").isEmpty ? "" : " · Year \(book.str("fy"))") from the sync account?").font(.title3.weight(.semibold))
+            Text("Its copy in the sync account, with every change sent so far, is erased and cannot be brought back. Devices that already have \(name) keep their own books and stop syncing it; a device that has not brought it over yet will not be able to.\(book.bool("on_this_device") ? " The books on this \(device) are not touched." : "")")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Type the company name to confirm").font(.caption).foregroundStyle(.secondary)
+                TextField(name, text: $typed).textFieldStyle(.roundedBorder).disableAutocorrection(true)
+            }
+            if !error.isEmpty { Text(error).font(.callout).foregroundStyle(Theme.negative).fixedSize(horizontal: false, vertical: true) }
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(role: .destructive) {
+                    Task {
+                        working = true; defer { working = false }
+                        if let e = await onDelete(book.str("key")) { error = e } else { dismiss() }
+                    }
+                } label: { Text(working ? "Deleting…" : "Delete from account") }
+                .buttonStyle(.borderedProminent).tint(Theme.negative)
+                .disabled(!matches || working)
+            }
+        }
+        .padding(24)
+        .frame(minWidth: 380, idealWidth: 440)
     }
 }

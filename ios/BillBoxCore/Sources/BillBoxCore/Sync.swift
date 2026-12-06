@@ -533,8 +533,14 @@ public final class Sync {
 
     func syncCompany(_ cid: Int) async throws {
         guard let key = try await inDB({ try self.map()[String(cid)] }) else { return }
+        let bookInfo = (try await rtdb("GET", "books/\(key)/info")) as? [String: Any]
+        // deleted from the sync account (on any device): stop syncing it here; the books on this device stay as they are
+        guard let bookInfo = bookInfo, !bookInfo.isEmpty else {
+            try await inDB { try self.turnOff(cid) }
+            return
+        }
         // merged into another book on another device: move there
-        if let into = (try await rtdb("GET", "books/\(key)/info/merged_into")) as? String, !into.isEmpty, into != key {
+        if let into = bookInfo["merged_into"] as? String, !into.isEmpty, into != key {
             try await follow(cid, key, into)
             return
         }
@@ -601,6 +607,31 @@ public final class Sync {
         if let d = try engine.openCompany(cid) { try detach(d) }
     }
 
+    /// Delete a company from the sync account (Settings › Sync › Companies in your sync account › Delete): its book, with every
+    /// change in it, is removed from the Firebase database. Devices that have the company keep their own books and stop
+    /// syncing it (each notices on its next sync round). A device that has not brought the company home yet loses it.
+    func deleteRemote(_ cid: Int?, _ key: String) async throws -> Row {
+        if key.isEmpty { throw HttpError(400, "Choose the company to delete.") }
+        if key.range(of: "^[A-Za-z0-9_-]+$", options: .regularExpression) == nil { throw HttpError(400, "That is not a company of this account.") }
+        guard let info = (try await rtdb("GET", "books/\(key)/info")) as? [String: Any], !info.isEmpty else {
+            throw HttpError(404, "That company is no longer in the sync account. Tap Look again.")
+        }
+        // wait for a sync round in progress, so it does not write the book back
+        if let r = locked({ running }) { _ = try? await r.value }
+        _ = try await rtdb("DELETE", "books/\(key)")
+        // this device's copies of it: syncing stops, the books stay
+        let here: [Int] = try await inDB {
+            let ids = try self.map().filter { $0.value == key }.compactMap { Int($0.key) }.sorted()
+            for c in ids { try self.turnOff(c) }
+            return ids
+        }
+        locked { _version += 1 }
+        var r = try await status(cid)
+        r["deleted"] = (info["name"] as? String) ?? "Company"
+        r["unlinked"] = here
+        return r
+    }
+
     static func randomKey() -> String {
         let a = Array("ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789")
         return "b" + String((0..<15).map { _ in a.randomElement()! })
@@ -624,7 +655,8 @@ public final class Sync {
         var allowed = CharacterSet.alphanumerics; allowed.insert(charactersIn: "-._~")
         let order = "\"$key\"".addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
         for key in books.keys.sorted() {
-            let info = (try await rtdb("GET", "books/\(key)/info")) as? [String: Any] ?? [:]
+            // no name, nothing of the company left (a book deleted from the account)
+            guard let info = (try await rtdb("GET", "books/\(key)/info")) as? [String: Any], !info.isEmpty else { continue }
             if info["merged_into"] != nil { continue }   // its changes were moved into another book (merge)
             let last = (try await rtdb("GET", "books/\(key)/log", query: "&orderBy=\(order)&limitToLast=300")) as? [String: Any] ?? [:]
             var used = Set<String>()
@@ -900,7 +932,7 @@ public final class Sync {
         return r
     }
 
-    /// GET /sync, /sync/tick, /sync/remote · POST /sync/signin, signout, on, off, now, join (routes/sync.js).
+    /// GET /sync, /sync/tick, /sync/remote · POST /sync/signin, signout, on, off, now, join, merge, delete (routes/sync.js).
     func route(_ m: String, _ s: [String], _ b: Row, _ companyId: Int?) async throws -> Reply? {
         func ok(_ v: Any) -> Reply { .json(200, v) }
         let cid: Int? = try await inDB { (companyId ?? 0) != 0 ? companyId : try self.engine.firstCompanyId() }
@@ -915,6 +947,7 @@ public final class Sync {
         case ("POST", "on"): return ok(try await turnOn(cid ?? 0))
         case ("POST", "off"): try await inDB { try self.turnOff(cid ?? 0) }; return ok(try await status(cid))
         case ("POST", "now"): _ = await tick(); return ok(try await status(cid))
+        case ("POST", "delete"): return ok(try await deleteRemote(cid, b.str("key")))
         case ("POST", "join"): return ok(try await join(b.str("key")))
         default: return nil
         }
