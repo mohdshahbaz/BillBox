@@ -15,6 +15,7 @@ import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import '../state/app_state.dart' show Json;
 import '../widgets.dart' show dmy;
+import 'bill_designs.dart';
 
 enum PrintLayout { halfSheets, a4TwoUp, single }
 
@@ -452,9 +453,15 @@ Future<Uint8List> buildInvoicePdf(Json inv, Json co, PrintLayout layout) async {
   final lines = (inv['lines'] as List).cast<Json>();
   final pages = paginate(lines.length);
 
+  // Settings › Printing › Bill design: classic (this file) or Marg, Busy, Bizom (bill_designs.dart)
+  final style = billStyle(co);
   pw.Widget sheet(String copy, int p) {
     final idx = pages[p];
-    return _sheet(inv, co, copy, [for (final i in idx) lines[i]], idx.isEmpty ? 0 : idx.first, p, pages.length);
+    final rows = [for (final i in idx) lines[i]];
+    final start = idx.isEmpty ? 0 : idx.first;
+    return style == 'classic'
+        ? _sheet(inv, co, copy, rows, start, p, pages.length)
+        : designSheet(inv, co, copy, rows, start, p, pages.length, style: style);
   }
 
   if (layout == PrintLayout.a4TwoUp) {

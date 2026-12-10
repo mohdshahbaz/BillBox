@@ -2,6 +2,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:printing/printing.dart';
 import '../api.dart';
+import '../print/bill_designs.dart';
 import '../print/invoice_pdf.dart';
 import '../state/app_state.dart';
 import '../widgets.dart';
@@ -63,6 +64,51 @@ class _Companies extends StatelessWidget {
     });
   }
 
+  /// The name has to be typed to confirm. The books are hidden, not erased: they stay in the data folder and in
+  /// every backup made before (same rule as the Mac and iPhone; POST /companies/:id/delete).
+  Future<void> _delete(BuildContext context, Json c) async {
+    final app = AppScope.read(context);
+    final typed = TextEditingController();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setD) {
+          final matches = typed.text.trim().toLowerCase() == '${c['name']}'.trim().toLowerCase();
+          return AlertDialog(
+            title: Text('Delete ${c['name']}?'),
+            content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+              const Text('Its stock, parties, bills and accounts disappear from BillBox. Backups made before today still have them, so it can be brought back from Settings › Backup if needed.'),
+              const SizedBox(height: 14),
+              TextField(
+                controller: typed,
+                autofocus: true,
+                decoration: InputDecoration(labelText: 'Type ${c['name']} to confirm'),
+                onChanged: (_) => setD(() {}),
+              ),
+            ]),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+              FilledButton(
+                style: FilledButton.styleFrom(backgroundColor: Colors.red.shade700),
+                onPressed: matches ? () => Navigator.pop(ctx, true) : null,
+                child: const Text('Delete company'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    final name = typed.text;
+    typed.dispose();
+    if (ok != true || !context.mounted) return;
+    await guard(context, () async {
+      await Api.post('/companies/${c['id']}/delete', {'confirm': name});
+      // a deleted company that was open hands over to the last one used (reloadCompanies picks it)
+      await app.reloadCompanies();
+      if (context.mounted) toast(context, '${c['name']} deleted. Backups made before still have it.');
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final app = AppScope.of(context);
@@ -92,6 +138,7 @@ class _Companies extends StatelessWidget {
                 OutlinedButton(onPressed: () => guard(context, () => app.switchCompany(c['id'] as int)), child: const Text('Switch to')),
               const SizedBox(width: 8),
               IconButton(tooltip: 'Edit', icon: const Icon(Icons.edit_outlined), onPressed: () => _edit(context, c)),
+              IconButton(tooltip: 'Delete', icon: const Icon(Icons.delete_outline), onPressed: app.companies.length > 1 ? () => _delete(context, c) : null),
             ]),
           ),
         ),
@@ -344,6 +391,7 @@ class _PrintingState extends State<_Printing> {
   late bool auto;
   String printerName = '';
   String gstLines = 'split';
+  late String billDesign;
 
   @override
   void initState() {
@@ -353,6 +401,7 @@ class _PrintingState extends State<_Printing> {
     auto = s['print_auto'] == '1';
     printerName = '${s['print_printer'] ?? ''}';
     gstLines = s['print_gst_lines'] == 'rate' ? 'rate' : 'split';
+    billDesign = billStyle(s);
     _scan();
   }
 
@@ -378,6 +427,14 @@ class _PrintingState extends State<_Printing> {
             value: layout,
             options: {for (final l in PrintLayout.values) l: l.label},
             onChanged: (v) => layout = v ?? layout,
+          ),
+          const SizedBox(height: 12),
+          AppDropdown<String>(
+            width: 480,
+            label: 'Bill design',
+            value: billDesign,
+            options: {for (final d in billDesigns) d.$1: d.$2},
+            onChanged: (v) => setState(() => billDesign = v ?? billDesign),
           ),
           const SizedBox(height: 12),
           if (loading)
@@ -410,7 +467,7 @@ class _PrintingState extends State<_Printing> {
           const SizedBox(height: 8),
           FilledButton(
             onPressed: () => guard(context, () async {
-              await AppScope.read(context).saveSettings({'print_layout': layout.name, 'print_printer': printerName, 'print_auto': auto ? '1' : '0', 'print_gst_lines': gstLines});
+              await AppScope.read(context).saveSettings({'print_layout': layout.name, 'print_printer': printerName, 'print_auto': auto ? '1' : '0', 'print_gst_lines': gstLines, 'print_style': billDesign});
               if (context.mounted) toast(context, 'Printing settings saved for this company');
             }),
             child: const Text('Save'),
