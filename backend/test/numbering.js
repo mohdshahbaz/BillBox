@@ -35,4 +35,13 @@ ok('numbering set by hand in Settings stops following', () => {
   db.prepare("UPDATE settings SET value='INV' WHERE key='num_INV_prefix'").run();
   assert.match(peekNo('INV').next_no, /^INV\/\d\d-\d\d\/0+1$/);
 });
+ok('without the year in the number, each financial year starts again at 1', () => {
+  const set = (k, v) => db.prepare('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(k, v);
+  set('num_fy', '0'); set('num_INV_prefix', 'Z'); set('num_INV_digits', '6');
+  bill('Z000900', '2025-12-01');                     // last bill of FY 2025-26
+  assert.strictEqual(peekNo('INV', '2026-05-10').next_no, 'Z000001');
+  assert.strictEqual(peekNo('INV', '2025-12-05').next_no, 'Z000901');
+  assert.strictEqual(nextNo('INV', '2026-05-10'), 'Z000001');
+  assert.strictEqual(nextNo('INV', '2026-05-11'), 'Z000002');
+});
 console.log(`numbering: ${passed} checks passed`);

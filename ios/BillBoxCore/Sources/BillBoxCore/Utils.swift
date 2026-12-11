@@ -7,6 +7,15 @@ import Foundation
 func today() -> String { Clock.today() }
 
 /// Short financial-year label for numbering: the bill's own date decides the year. "2026-10-28" -> "26-27".
+/// The first and last day of the financial year a date falls in: 2026-04-01 and 2027-03-31 for any day from April 2026 to March 2027.
+func fyBounds(_ date: String?) -> (from: String, to: String) {
+    let d = (date?.isEmpty == false) ? date! : today()
+    let y = Int(JS.number(d.jsSlice(0, 4)))
+    let mo = Int(JS.number(d.jsSlice(5, 7))) - 1
+    let start = mo >= 3 ? y : y - 1   // Indian FY: 1 Apr - 31 Mar
+    return ("\(start)-04-01", "\(start + 1)-03-31")
+}
+
 func fyShort(_ date: String?) -> String {
     let d = (date?.isEmpty == false) ? date! : today()
     let y = Int(JS.number(d.jsSlice(0, 4)))
@@ -21,7 +30,7 @@ func fyShort(_ date: String?) -> String {
 let numberSeries: [(String, String, String)] = [("INV", "invoices", "invoice_no"), ("RCT", "receipts", "receipt_no"), ("PUR", "purchases", "purchase_no"),
                                                 ("PAY", "payments", "voucher_no"), ("DN", "debit_notes", "note_no")]
 
-struct Numbering { let prefix: String; let label: String; let withFy: Bool; let digits: Int; let head: String; let key: String }
+struct Numbering { let prefix: String; let label: String; let withFy: Bool; let digits: Int; let head: String; let key: String; let from: String; let to: String }
 
 func numbering(_ db: Database, _ prefix: String, _ date: String?) throws -> Numbering {
     func get(_ k: String) throws -> String {
@@ -41,8 +50,11 @@ func numbering(_ db: Database, _ prefix: String, _ date: String?) throws -> Numb
     let sep = last ? "/" : ""
     let head = withFy ? "\(label)\(sep)\(year)/" : label
     // a series set to follow other numbers (followLast) keeps its own count, apart from the plain one
-    let key = withFy ? "\(prefix)/\(year)" : (ownFy != "" || bare ? "\(prefix)@\(head)" : prefix)
-    return Numbering(prefix: prefix, label: label, withFy: withFy, digits: digits, head: head, key: key)
+    // without the year in the number, the count starts again at 1 each financial year: the key and the count are per year
+    let base = withFy ? "\(prefix)/\(year)" : (ownFy != "" || bare ? "\(prefix)@\(head)" : prefix)
+    let key = withFy ? base : "\(base)/\(year)"
+    let span = fyBounds(date)
+    return Numbering(prefix: prefix, label: label, withFy: withFy, digits: digits, head: head, key: key, from: span.from, to: span.to)
 }
 
 /// Every series carries on from its last document (the newest by date): bills imported from Marg (A000422, 000423,
@@ -76,12 +88,19 @@ func numberingEdited(_ db: Database, _ b: Row) throws {
 }
 
 /// The highest number already used after this beginning, e.g. (422, "A000422") for "A".
-func lastUsed(_ db: Database, _ prefix: String, _ head: String) throws -> (n: Int, no: String) {
+func lastUsed(_ db: Database, _ prefix: String, _ s: Numbering) throws -> (n: Int, no: String) {
     var best = (n: 0, no: "")
     guard let t = numberSeries.first(where: { $0.0 == prefix }) else { return best }
-    for r in try db.prepare("SELECT \(t.2) AS no FROM \(t.1) WHERE substr(\(t.2), 1, ?) = ?").all(head.jsLength, head) {
+    // a series without the year in its number counts only the documents of its own financial year (see numbering)
+    let rows: [Row]
+    if s.withFy {
+        rows = try db.prepare("SELECT \(t.2) AS no FROM \(t.1) WHERE substr(\(t.2), 1, ?) = ?").all(s.head.jsLength, s.head)
+    } else {
+        rows = try db.prepare("SELECT \(t.2) AS no FROM \(t.1) WHERE substr(\(t.2), 1, ?) = ? AND date BETWEEN ? AND ?").all(s.head.jsLength, s.head, s.from, s.to)
+    }
+    for r in rows {
         let no = JS.string(r["no"] ?? nil)
-        let rest = no.jsSlice(head.jsLength)
+        let rest = no.jsSlice(s.head.jsLength)
         if rx("^[0-9]+$").test(rest) {
             let n = Int(JS.parseInt(rest))
             if n > best.n { best = (n, no) }
@@ -94,7 +113,7 @@ func lastUsed(_ db: Database, _ prefix: String, _ head: String) throws -> (n: In
 func peekNo(_ db: Database, _ prefix: String, _ date: String?) throws -> Row {
     let s = try numbering(db, prefix, date)
     let c = try db.prepare("SELECT value FROM counters WHERE key = ?").get(s.key)
-    let used = try lastUsed(db, prefix, s.head)
+    let used = try lastUsed(db, prefix, s)
     let v = max(c.map { $0.i("value") } ?? 0, used.n) + 1
     return ["series": prefix, "label": s.label, "digits": s.digits, "with_fy": s.withFy, "last_no": used.no,
             "next_no": s.head + String(v).padStart(s.digits, "0"), "next": v]
@@ -103,7 +122,7 @@ func peekNo(_ db: Database, _ prefix: String, _ date: String?) throws -> Row {
 /// Next number of a series, used up.
 func nextNo(_ db: Database, _ prefix: String, _ date: String?) throws -> String {
     let s = try numbering(db, prefix, date)
-    let used = try lastUsed(db, prefix, s.head).n
+    let used = try lastUsed(db, prefix, s).n
     try db.prepare("INSERT INTO counters(key,value) VALUES(?,0) ON CONFLICT(key) DO NOTHING").run(s.key)
     try db.prepare("UPDATE counters SET value = MAX(value, ?) + 1 WHERE key = ?").run(Double(used), s.key)
     let v = try db.prepare("SELECT value FROM counters WHERE key = ?").get(s.key)!.i("value")
@@ -116,7 +135,7 @@ func setNext(_ db: Database, _ prefix: String, _ next: Any?, _ date: String?) th
     let n = JS.parseInt(next)
     if !(n >= 1) || JS.string(Int(n)) != JS.trim(JS.string(next)) { throw HttpError(400, "Enter the next number as a whole number, 1 or more") }
     let s = try numbering(db, prefix, date)
-    let used = try lastUsed(db, prefix, s.head)
+    let used = try lastUsed(db, prefix, s)
     if Int(n) <= used.n { throw HttpError(409, "The next number must come after \(used.no), the last one used") }
     try db.prepare("INSERT INTO counters(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(s.key, n - 1)
     return try peekNo(db, prefix, date)

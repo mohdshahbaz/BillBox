@@ -36,17 +36,31 @@ function numbering(prefix, date) {
   const sep = /[A-Za-z0-9]$/.test(label) ? '/' : '';
   const head = withFy ? `${label}${sep}${year}/` : label;
   // a series set to follow other numbers (followLast) keeps its own count, apart from the plain one
-  const key = withFy ? `${prefix}/${year}` : ownFy !== '' || bare ? `${prefix}@${head}` : prefix;
-  return { prefix, label, withFy, digits, head, key };
+  // without the year in the number, the count starts again at 1 each financial year: the key and the count are per year
+  const base = withFy ? `${prefix}/${year}` : ownFy !== '' || bare ? `${prefix}@${head}` : prefix;
+  const key = withFy ? base : `${base}/${year}`;
+  const span = fyBounds(date || new Date());
+  return { prefix, label, withFy, digits, head, key, from: span.from, to: span.to };
 }
 
-/** The highest number already used after this beginning ({ n, no }), e.g. A000422 for "A". */
-function lastUsed(prefix, head) {
+/** The first and last day of the financial year a date falls in: 2026-04-01 and 2027-03-31 for any day from April 2026 to March 2027. */
+function fyBounds(d = new Date()) {
+  const y = typeof d === 'string' ? +d.slice(0, 4) : d.getFullYear();
+  const mo = typeof d === 'string' ? +d.slice(5, 7) - 1 : d.getMonth();
+  const start = mo >= 3 ? y : y - 1; // Indian FY: 1 Apr - 31 Mar
+  return { from: `${start}-04-01`, to: `${start + 1}-03-31` };
+}
+
+/** The highest number already used after this beginning ({ n, no }), e.g. A000422 for "A". A series without the year
+ *  in its number counts only the documents of its own financial year, so it starts again at 1 each year. */
+function lastUsed(prefix, s) {
   const t = SERIES[prefix];
   let best = { n: 0, no: '' };
   if (!t) return best;
-  for (const r of db.prepare(`SELECT ${t[1]} AS no FROM ${t[0]} WHERE substr(${t[1]}, 1, ?) = ?`).all(head.length, head)) {
-    const rest = String(r.no).slice(head.length);
+  const yearOnly = s.withFy ? '' : ' AND date BETWEEN ? AND ?';
+  const args = s.withFy ? [s.head.length, s.head] : [s.head.length, s.head, s.from, s.to];
+  for (const r of db.prepare(`SELECT ${t[1]} AS no FROM ${t[0]} WHERE substr(${t[1]}, 1, ?) = ?${yearOnly}`).all(...args)) {
+    const rest = String(r.no).slice(s.head.length);
     if (/^[0-9]+$/.test(rest) && parseInt(rest, 10) > best.n) best = { n: parseInt(rest, 10), no: String(r.no) };
   }
   return best;
@@ -56,13 +70,13 @@ function lastUsed(prefix, head) {
 function peekNo(prefix, date) {
   const s = numbering(prefix, date);
   const c = db.prepare('SELECT value FROM counters WHERE key = ?').get(s.key);
-  const v = Math.max(c ? Number(c.value) : 0, lastUsed(prefix, s.head).n) + 1;
-  return { ...s, next: v, next_no: s.head + String(v).padStart(s.digits, '0'), last_no: lastUsed(prefix, s.head).no };
+  const v = Math.max(c ? Number(c.value) : 0, lastUsed(prefix, s).n) + 1;
+  return { ...s, next: v, next_no: s.head + String(v).padStart(s.digits, '0'), last_no: lastUsed(prefix, s).no };
 }
 
 function nextNo(prefix, date) {
   const s = numbering(prefix, date);
-  const used = lastUsed(prefix, s.head).n;
+  const used = lastUsed(prefix, s).n;
   db.prepare('INSERT INTO counters(key,value) VALUES(?,0) ON CONFLICT(key) DO NOTHING').run(s.key);
   db.prepare('UPDATE counters SET value = MAX(value, ?) + 1 WHERE key = ?').run(used, s.key);
   const v = db.prepare('SELECT value FROM counters WHERE key = ?').get(s.key).value;
@@ -75,7 +89,7 @@ function setNext(prefix, next, date) {
   const n = parseInt(next, 10);
   if (!(n >= 1) || String(n) !== String(next).trim()) throw new HttpError(400, 'Enter the next number as a whole number, 1 or more');
   const s = numbering(prefix, date);
-  const used = lastUsed(prefix, s.head);
+  const used = lastUsed(prefix, s);
   if (n <= used.n) throw new HttpError(409, `The next number must come after ${used.no}, the last one used`);
   db.prepare('INSERT INTO counters(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(s.key, n - 1);
   return peekNo(prefix, date);

@@ -1004,15 +1004,25 @@ CREATE INDEX IF NOT EXISTS idx_dns_line ON debit_note_stock(line_id);
         const year = fy(date || /* @__PURE__ */ new Date());
         const sep = /[A-Za-z0-9]$/.test(label) ? "/" : "";
         const head = withFy ? `${label}${sep}${year}/` : label;
-        const key = withFy ? `${prefix}/${year}` : ownFy !== "" || bare ? `${prefix}@${head}` : prefix;
-        return { prefix, label, withFy, digits, head, key };
+        const base = withFy ? `${prefix}/${year}` : ownFy !== "" || bare ? `${prefix}@${head}` : prefix;
+        const key = withFy ? base : `${base}/${year}`;
+        const span = fyBounds(date || /* @__PURE__ */ new Date());
+        return { prefix, label, withFy, digits, head, key, from: span.from, to: span.to };
       }
-      function lastUsed(prefix, head) {
+      function fyBounds(d = /* @__PURE__ */ new Date()) {
+        const y = typeof d === "string" ? +d.slice(0, 4) : d.getFullYear();
+        const mo = typeof d === "string" ? +d.slice(5, 7) - 1 : d.getMonth();
+        const start = mo >= 3 ? y : y - 1;
+        return { from: `${start}-04-01`, to: `${start + 1}-03-31` };
+      }
+      function lastUsed(prefix, s) {
         const t = SERIES[prefix];
         let best = { n: 0, no: "" };
         if (!t) return best;
-        for (const r of db2.prepare(`SELECT ${t[1]} AS no FROM ${t[0]} WHERE substr(${t[1]}, 1, ?) = ?`).all(head.length, head)) {
-          const rest = String(r.no).slice(head.length);
+        const yearOnly = s.withFy ? "" : " AND date BETWEEN ? AND ?";
+        const args = s.withFy ? [s.head.length, s.head] : [s.head.length, s.head, s.from, s.to];
+        for (const r of db2.prepare(`SELECT ${t[1]} AS no FROM ${t[0]} WHERE substr(${t[1]}, 1, ?) = ?${yearOnly}`).all(...args)) {
+          const rest = String(r.no).slice(s.head.length);
           if (/^[0-9]+$/.test(rest) && parseInt(rest, 10) > best.n) best = { n: parseInt(rest, 10), no: String(r.no) };
         }
         return best;
@@ -1020,12 +1030,12 @@ CREATE INDEX IF NOT EXISTS idx_dns_line ON debit_note_stock(line_id);
       function peekNo(prefix, date) {
         const s = numbering(prefix, date);
         const c = db2.prepare("SELECT value FROM counters WHERE key = ?").get(s.key);
-        const v = Math.max(c ? Number(c.value) : 0, lastUsed(prefix, s.head).n) + 1;
-        return { ...s, next: v, next_no: s.head + String(v).padStart(s.digits, "0"), last_no: lastUsed(prefix, s.head).no };
+        const v = Math.max(c ? Number(c.value) : 0, lastUsed(prefix, s).n) + 1;
+        return { ...s, next: v, next_no: s.head + String(v).padStart(s.digits, "0"), last_no: lastUsed(prefix, s).no };
       }
       function nextNo(prefix, date) {
         const s = numbering(prefix, date);
-        const used = lastUsed(prefix, s.head).n;
+        const used = lastUsed(prefix, s).n;
         db2.prepare("INSERT INTO counters(key,value) VALUES(?,0) ON CONFLICT(key) DO NOTHING").run(s.key);
         db2.prepare("UPDATE counters SET value = MAX(value, ?) + 1 WHERE key = ?").run(used, s.key);
         const v = db2.prepare("SELECT value FROM counters WHERE key = ?").get(s.key).value;
@@ -1036,7 +1046,7 @@ CREATE INDEX IF NOT EXISTS idx_dns_line ON debit_note_stock(line_id);
         const n = parseInt(next, 10);
         if (!(n >= 1) || String(n) !== String(next).trim()) throw new HttpError2(400, "Enter the next number as a whole number, 1 or more");
         const s = numbering(prefix, date);
-        const used = lastUsed(prefix, s.head);
+        const used = lastUsed(prefix, s);
         if (n <= used.n) throw new HttpError2(409, `The next number must come after ${used.no}, the last one used`);
         db2.prepare("INSERT INTO counters(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(s.key, n - 1);
         return peekNo(prefix, date);
@@ -2509,7 +2519,12 @@ CREATE TABLE IF NOT EXISTS sync_alias (tbl TEXT NOT NULL, from_id INTEGER NOT NU
         const key = map()[cid];
         const d = db2.openCompany(cid);
         if (!key || !d) return 0;
-        const into = await rtdb("GET", `books/${key}/info/merged_into`);
+        const bookInfo = await rtdb("GET", `books/${key}/info`);
+        if (!bookInfo) {
+          unlink(cid);
+          return 0;
+        }
+        const into = bookInfo.merged_into;
         if (into && into !== key) return follow(cid, key, into);
         if (!d.idBase) attach(cid, d);
         const sl = Number(getApp("sync_slot"));
@@ -2581,6 +2596,27 @@ CREATE TABLE IF NOT EXISTS sync_alias (tbl TEXT NOT NULL, from_id INTEGER NOT NU
         detach(cid);
         return status(cid);
       }
+      function unlink(cid) {
+        const m = map();
+        if (!m[cid]) return;
+        delete m[cid];
+        setMap(m);
+        detach(cid);
+      }
+      async function deleteRemote(cid, key) {
+        if (!key) throw new HttpError2(400, "Choose the company to delete.");
+        if (!/^[A-Za-z0-9_-]+$/.test(key)) throw new HttpError2(400, "That is not a company of this account.");
+        if (state.merging) throw new HttpError2(409, "A merge is still running. Wait a minute, then try again.");
+        const info = await rtdb("GET", `books/${key}/info`);
+        if (!info) throw new HttpError2(404, "That company is no longer in the sync account. Tap Look again.");
+        if (state.running) await state.running.catch(() => {
+        });
+        await rtdb("DELETE", `books/${key}`);
+        const here = Object.entries(map()).filter(([, v]) => v === key).map(([c]) => Number(c));
+        for (const c of here) unlink(c);
+        state.version++;
+        return { deleted: info.name || "Company", unlinked: here, ...status(cid) };
+      }
       async function remote(cid) {
         const books = await rtdb("GET", "books", void 0, "&shallow=true") || {};
         const m = map();
@@ -2593,7 +2629,8 @@ CREATE TABLE IF NOT EXISTS sync_alias (tbl TEXT NOT NULL, from_id INTEGER NOT NU
         const mine = await mySlots();
         const kind = (n) => /^darwin/.test(n) ? "Mac" : /^iphone/i.test(n) ? "iPhone" : /^android/.test(n) ? "Android" : /^win32/.test(n) ? "Windows" : /^linux/.test(n) ? "Linux" : "Device";
         for (const key of Object.keys(books)) {
-          const info = await rtdb("GET", `books/${key}/info`) || {};
+          const info = await rtdb("GET", `books/${key}/info`);
+          if (!info) continue;
           if (info.merged_into) continue;
           const last = await rtdb("GET", `books/${key}/log`, void 0, `&orderBy=${encodeURIComponent('"$key"')}&limitToLast=300`) || {};
           const used = /* @__PURE__ */ new Set();
@@ -2861,7 +2898,7 @@ CREATE TABLE IF NOT EXISTS sync_alias (tbl TEXT NOT NULL, from_id INTEGER NOT NU
         };
       }
       for (const [id, d] of db2.openHandles()) attach(id, d);
-      module.exports = { signIn, signOut, status, tick, turnOn, turnOff, remote, join, merge, attach, afterReplace, CONFIG, _state: state, pushTime, pushPrefix };
+      module.exports = { signIn, signOut, status, tick, turnOn, turnOff, remote, join, merge, deleteRemote, attach, afterReplace, CONFIG, _state: state, pushTime, pushPrefix };
     }
   });
 
@@ -5127,6 +5164,7 @@ CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT);
       }));
       router.get("/sync/remote", ha(async (req, res) => res.json(await S.remote(cid(req)))));
       router.post("/sync/merge", ha(async (req, res) => res.json(await S.merge(cid(req), String((req.body || {}).key || "")))));
+      router.post("/sync/delete", ha(async (req, res) => res.json(await S.deleteRemote(cid(req), String((req.body || {}).key || "")))));
       router.post("/sync/join", ha(async (req, res) => res.json(await S.join(String((req.body || {}).key || "")))));
       module.exports = router;
     }
@@ -8190,9 +8228,9 @@ ${intra ? `<tr><td>CGST</td><td class="r">${money(inv.cgst)}</td></tr><tr><td>SG
     }
   });
 
-  // ../../../../../opt/npm-tools/node_modules/pako/lib/utils/common.js
+  // node_modules/pako/lib/utils/common.js
   var require_common = __commonJS({
-    "../../../../../opt/npm-tools/node_modules/pako/lib/utils/common.js"(exports) {
+    "node_modules/pako/lib/utils/common.js"(exports) {
       "use strict";
       init_globals();
       var TYPED_OK = typeof Uint8Array !== "undefined" && typeof Uint16Array !== "undefined" && typeof Int32Array !== "undefined";
@@ -8282,9 +8320,9 @@ ${intra ? `<tr><td>CGST</td><td class="r">${money(inv.cgst)}</td></tr><tr><td>SG
     }
   });
 
-  // ../../../../../opt/npm-tools/node_modules/pako/lib/zlib/trees.js
+  // node_modules/pako/lib/zlib/trees.js
   var require_trees = __commonJS({
-    "../../../../../opt/npm-tools/node_modules/pako/lib/zlib/trees.js"(exports) {
+    "node_modules/pako/lib/zlib/trees.js"(exports) {
       "use strict";
       init_globals();
       var utils = require_common();
@@ -8925,9 +8963,9 @@ ${intra ? `<tr><td>CGST</td><td class="r">${money(inv.cgst)}</td></tr><tr><td>SG
     }
   });
 
-  // ../../../../../opt/npm-tools/node_modules/pako/lib/zlib/adler32.js
+  // node_modules/pako/lib/zlib/adler32.js
   var require_adler32 = __commonJS({
-    "../../../../../opt/npm-tools/node_modules/pako/lib/zlib/adler32.js"(exports, module) {
+    "node_modules/pako/lib/zlib/adler32.js"(exports, module) {
       "use strict";
       init_globals();
       function adler32(adler, buf, len, pos) {
@@ -8948,9 +8986,9 @@ ${intra ? `<tr><td>CGST</td><td class="r">${money(inv.cgst)}</td></tr><tr><td>SG
     }
   });
 
-  // ../../../../../opt/npm-tools/node_modules/pako/lib/zlib/crc32.js
+  // node_modules/pako/lib/zlib/crc32.js
   var require_crc32 = __commonJS({
-    "../../../../../opt/npm-tools/node_modules/pako/lib/zlib/crc32.js"(exports, module) {
+    "node_modules/pako/lib/zlib/crc32.js"(exports, module) {
       "use strict";
       init_globals();
       function makeTable() {
@@ -8977,9 +9015,9 @@ ${intra ? `<tr><td>CGST</td><td class="r">${money(inv.cgst)}</td></tr><tr><td>SG
     }
   });
 
-  // ../../../../../opt/npm-tools/node_modules/pako/lib/zlib/messages.js
+  // node_modules/pako/lib/zlib/messages.js
   var require_messages = __commonJS({
-    "../../../../../opt/npm-tools/node_modules/pako/lib/zlib/messages.js"(exports, module) {
+    "node_modules/pako/lib/zlib/messages.js"(exports, module) {
       "use strict";
       init_globals();
       module.exports = {
@@ -9005,9 +9043,9 @@ ${intra ? `<tr><td>CGST</td><td class="r">${money(inv.cgst)}</td></tr><tr><td>SG
     }
   });
 
-  // ../../../../../opt/npm-tools/node_modules/pako/lib/zlib/deflate.js
+  // node_modules/pako/lib/zlib/deflate.js
   var require_deflate = __commonJS({
-    "../../../../../opt/npm-tools/node_modules/pako/lib/zlib/deflate.js"(exports) {
+    "node_modules/pako/lib/zlib/deflate.js"(exports) {
       "use strict";
       init_globals();
       var utils = require_common();
@@ -10055,9 +10093,9 @@ ${intra ? `<tr><td>CGST</td><td class="r">${money(inv.cgst)}</td></tr><tr><td>SG
     }
   });
 
-  // ../../../../../opt/npm-tools/node_modules/pako/lib/utils/strings.js
+  // node_modules/pako/lib/utils/strings.js
   var require_strings = __commonJS({
-    "../../../../../opt/npm-tools/node_modules/pako/lib/utils/strings.js"(exports) {
+    "node_modules/pako/lib/utils/strings.js"(exports) {
       "use strict";
       init_globals();
       var utils = require_common();
@@ -10198,9 +10236,9 @@ ${intra ? `<tr><td>CGST</td><td class="r">${money(inv.cgst)}</td></tr><tr><td>SG
     }
   });
 
-  // ../../../../../opt/npm-tools/node_modules/pako/lib/zlib/zstream.js
+  // node_modules/pako/lib/zlib/zstream.js
   var require_zstream = __commonJS({
-    "../../../../../opt/npm-tools/node_modules/pako/lib/zlib/zstream.js"(exports, module) {
+    "node_modules/pako/lib/zlib/zstream.js"(exports, module) {
       "use strict";
       init_globals();
       function ZStream() {
@@ -10221,9 +10259,9 @@ ${intra ? `<tr><td>CGST</td><td class="r">${money(inv.cgst)}</td></tr><tr><td>SG
     }
   });
 
-  // ../../../../../opt/npm-tools/node_modules/pako/lib/deflate.js
+  // node_modules/pako/lib/deflate.js
   var require_deflate2 = __commonJS({
-    "../../../../../opt/npm-tools/node_modules/pako/lib/deflate.js"(exports) {
+    "node_modules/pako/lib/deflate.js"(exports) {
       "use strict";
       init_globals();
       var zlib_deflate = require_deflate();
@@ -10383,9 +10421,9 @@ ${intra ? `<tr><td>CGST</td><td class="r">${money(inv.cgst)}</td></tr><tr><td>SG
     }
   });
 
-  // ../../../../../opt/npm-tools/node_modules/pako/lib/zlib/inffast.js
+  // node_modules/pako/lib/zlib/inffast.js
   var require_inffast = __commonJS({
-    "../../../../../opt/npm-tools/node_modules/pako/lib/zlib/inffast.js"(exports, module) {
+    "node_modules/pako/lib/zlib/inffast.js"(exports, module) {
       "use strict";
       init_globals();
       var BAD = 30;
@@ -10613,9 +10651,9 @@ ${intra ? `<tr><td>CGST</td><td class="r">${money(inv.cgst)}</td></tr><tr><td>SG
     }
   });
 
-  // ../../../../../opt/npm-tools/node_modules/pako/lib/zlib/inftrees.js
+  // node_modules/pako/lib/zlib/inftrees.js
   var require_inftrees = __commonJS({
-    "../../../../../opt/npm-tools/node_modules/pako/lib/zlib/inftrees.js"(exports, module) {
+    "node_modules/pako/lib/zlib/inftrees.js"(exports, module) {
       "use strict";
       init_globals();
       var utils = require_common();
@@ -10930,9 +10968,9 @@ ${intra ? `<tr><td>CGST</td><td class="r">${money(inv.cgst)}</td></tr><tr><td>SG
     }
   });
 
-  // ../../../../../opt/npm-tools/node_modules/pako/lib/zlib/inflate.js
+  // node_modules/pako/lib/zlib/inflate.js
   var require_inflate = __commonJS({
-    "../../../../../opt/npm-tools/node_modules/pako/lib/zlib/inflate.js"(exports) {
+    "node_modules/pako/lib/zlib/inflate.js"(exports) {
       "use strict";
       init_globals();
       var utils = require_common();
@@ -12170,9 +12208,9 @@ ${intra ? `<tr><td>CGST</td><td class="r">${money(inv.cgst)}</td></tr><tr><td>SG
     }
   });
 
-  // ../../../../../opt/npm-tools/node_modules/pako/lib/zlib/constants.js
+  // node_modules/pako/lib/zlib/constants.js
   var require_constants = __commonJS({
-    "../../../../../opt/npm-tools/node_modules/pako/lib/zlib/constants.js"(exports, module) {
+    "node_modules/pako/lib/zlib/constants.js"(exports, module) {
       "use strict";
       init_globals();
       module.exports = {
@@ -12218,9 +12256,9 @@ ${intra ? `<tr><td>CGST</td><td class="r">${money(inv.cgst)}</td></tr><tr><td>SG
     }
   });
 
-  // ../../../../../opt/npm-tools/node_modules/pako/lib/zlib/gzheader.js
+  // node_modules/pako/lib/zlib/gzheader.js
   var require_gzheader = __commonJS({
-    "../../../../../opt/npm-tools/node_modules/pako/lib/zlib/gzheader.js"(exports, module) {
+    "node_modules/pako/lib/zlib/gzheader.js"(exports, module) {
       "use strict";
       init_globals();
       function GZheader() {
@@ -12239,9 +12277,9 @@ ${intra ? `<tr><td>CGST</td><td class="r">${money(inv.cgst)}</td></tr><tr><td>SG
     }
   });
 
-  // ../../../../../opt/npm-tools/node_modules/pako/lib/inflate.js
+  // node_modules/pako/lib/inflate.js
   var require_inflate2 = __commonJS({
-    "../../../../../opt/npm-tools/node_modules/pako/lib/inflate.js"(exports) {
+    "node_modules/pako/lib/inflate.js"(exports) {
       "use strict";
       init_globals();
       var zlib_inflate = require_inflate();
@@ -12414,9 +12452,9 @@ ${intra ? `<tr><td>CGST</td><td class="r">${money(inv.cgst)}</td></tr><tr><td>SG
     }
   });
 
-  // ../../../../../opt/npm-tools/node_modules/pako/index.js
+  // node_modules/pako/index.js
   var require_pako = __commonJS({
-    "../../../../../opt/npm-tools/node_modules/pako/index.js"(exports, module) {
+    "node_modules/pako/index.js"(exports, module) {
       "use strict";
       init_globals();
       var assign = require_common().assign;
