@@ -383,19 +383,45 @@ class InvoiceSheet(val inv: J, val co: J, val rows: IntRange, val page: Int, val
         return out
     }
 
+    /**
+     * The title strip, as on iOS and macOS: the first two bill fields on the left, the rest and the copy label on the
+     * right, and the title in the centre of the strip (not at the left edge).
+     */
     private fun infoRow(pen: Pen, x: Float, y: Float, w: Float) {
         pen.shade(RectF(x, y, x + w, y + g.strip))
-        val copyW = pen.width(copy, 6 * fs, 700)
-        val end = x + w - 5 - copyW - 4
-        var cx = x + 5
-        cx += pen.run(docTitle, cx, y, g.strip, 8.5f * fs, 700) + 10
-        for ((k, v, b) in details()) {
-            if (cx >= end) break
-            cx += pen.text("$k:", cx, y, end - cx, g.strip, 6.5f * fs, color = MUTED, minScale = 1f) + 3
-            if (cx >= end) break
-            cx += pen.text(v, cx, y, minOf(end - cx, pen.width(v, 7.5f * fs, if (b) 700 else 400) + 1), g.strip, 7.5f * fs, if (b) 700 else 400, minScale = 0.6f) + 10
+        val d = details()
+        val valSize = 7.5f * fs
+        val keySize = 6.5f * fs
+        fun itemWidth(k: String, v: String, b: Boolean) = pen.width("$k:", keySize) + 3f + pen.width(v, valSize, if (b) 700 else 400)
+        fun drawItem(k: String, v: String, b: Boolean, left: Float, right: Float): Float {
+            val kw = pen.width("$k:", keySize)
+            pen.text("$k:", left, y, kw + 2, g.strip, keySize, color = MUTED, minScale = 1f)
+            val vw = minOf(right - (left + kw + 3f), pen.width(v, valSize, if (b) 700 else 400) + 1f)
+            pen.text(v, left + kw + 3f, y, vw, g.strip, valSize, if (b) 700 else 400, minScale = 0.6f)
+            return kw + 3f + vw
         }
-        pen.text(copy, x + w - 5 - copyW - 2, y, copyW + 2, g.strip, 6 * fs, 700, align = 2, minScale = 1f)
+        val title = docTitle
+        val titleW = pen.width(title, 8.5f * fs, 700)
+        val mid = x + w / 2f
+        val copyW = if (copy.isEmpty()) 0f else pen.width(copy, 6f * fs, 700)
+        // left: the first two fields, from the left margin
+        var cx = x + 5f
+        for ((k, v, b) in d.take(2)) {
+            if (cx >= mid - titleW / 2f - 4f) break
+            cx += drawItem(k, v, b, cx, mid - titleW / 2f - 4f) + 10f
+        }
+        // right: copy label at the right margin, then the other fields leftwards
+        var rx = x + w - 5f
+        if (copy.isNotEmpty()) { pen.text(copy, rx - copyW, y, copyW + 2, g.strip, 6f * fs, 700, align = 2, minScale = 1f); rx -= copyW + 8f }
+        val limit = mid + titleW / 2f + 4f
+        for ((k, v, b) in d.drop(2).reversed()) {
+            val need = itemWidth(k, v, b)
+            if (rx - need < limit) break
+            rx -= need + 8f
+            drawItem(k, v, b, rx, rx + need)
+        }
+        // the title, centred in the strip
+        pen.text(title, mid - titleW / 2f, y, titleW + 2f, g.strip, 8.5f * fs, 700, align = 0, minScale = 1f)
     }
 
     private fun nextHeader(pen: Pen, x: Float, y: Float, w: Float) {
@@ -522,7 +548,9 @@ class InvoiceSheet(val inv: J, val co: J, val rows: IntRange, val page: Int, val
         val top = y + 3
         val bankL = if (bankTab) emptyList() else bankLines(co)
         val sigW = if (bankL.isEmpty()) w / 3 else 130 * g.cw
-        val leftW = if (bankL.isEmpty()) w / 3 * 1.3f else (w - sigW) * 0.42f
+        // Settings › Printing › Receiver's signature box: beside the bank details, left of the company's signature (as iOS)
+        val recvW = if (last && compactPrint(co) && on("print_receiver")) 86 * g.cw else 0f
+        val leftW = if (bankL.isEmpty()) w / 3 * 1.3f else (w - sigW - recvW) * 0.42f
         val pay = co.str("print_bank")
         var ty = top
         if (on("print_terms") && co.str("invoice_terms").isNotEmpty()) {
@@ -538,11 +566,16 @@ class InvoiceSheet(val inv: J, val co: J, val rows: IntRange, val page: Int, val
         } else {
             if (co.str("print_note").isNotEmpty() && ty + 8f * fs <= y + g.foot) pen.text(co.str("print_note"), x + 2, ty, leftW, 8f * fs, 6.5f * fs, 700, minScale = 0.7f)
             // the bank details, three short lines in the middle of the footer: no room is taken from the items
-            val bx = x + leftW + 8; val bw = w - sigW - leftW - 14
+            val bx = x + leftW + 8; val bw = w - sigW - recvW - leftW - 14
             var by = top
             val lh = 7.4f * fs
             for (l in bankL) { bankLine(pen, l, bx, by, bw, lh, 6.3f * fs); by += lh }
             if (pages > 1) pen.text("Page ${page + 1} of $pages", bx, by, bw, 7f * fs, 6 * fs, color = MUTED)
+        }
+        if (recvW > 0f) {
+            val rx = x + w - sigW - recvW
+            pen.vLine(rx, y + 2, y + g.foot - 2, RULE, MUTED)
+            pen.text("Receiver's Signature", rx + 4, y + g.foot - 9f * fs, recvW - 8, 8f * fs, 6.5f * fs, color = MUTED)
         }
         if (on("print_signature")) {
             pen.text(hc("For $companyName"), x + w - sigW, top, sigW - 2, 9f * fs, 7 * fs, 700, 2, minScale = 0.7f)
