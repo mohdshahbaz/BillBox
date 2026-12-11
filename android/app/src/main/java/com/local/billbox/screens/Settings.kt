@@ -342,12 +342,13 @@ private fun CompanyForm(company: J?, onDismiss: () -> Unit) {
     fun v(k: String, d: String = "") = f.value[k] ?: (if (company?.has(k) == true) company.str(k) else d)
     fun set(k: String, x: String) { f.value = f.value + (k to x) }
     FormDialog(if (company == null) "New company" else "Edit ${company.str("name")}", onDismiss, canSave = v("name").isNotBlank(), onSave = {
-        val body = listOf("name", "company_gstin", "state_code", "company_address", "company_phone", "invoice_terms").associateWith { v(it, if (it == "state_code") "09" else if (it == "invoice_terms") terms else "") }
+        val body = listOf("name", "company_gstin", "company_fssai", "state_code", "company_address", "company_phone", "invoice_terms").associateWith { v(it, if (it == "state_code") "09" else if (it == "invoice_terms") terms else "") }
         if (company != null) { Api.obj("PUT", "/companies/${company.id}", body = body); app.reloadCompanies() }
         else { val r = Api.obj("POST", "/companies", body = body); app.reloadCompanies(); app.switchCompany(r.int("id")) }
     }) {
         Field("Company / business name", v("name"), { set("name", it) })
         Field("GSTIN (blank if unregistered)", v("company_gstin"), { set("company_gstin", it.uppercase()) }, kb = Kb.Caps)
+        Field("FSSAI licence number (14 digits, optional)", v("company_fssai"), { set("company_fssai", it.filter { c -> c.isDigit() }.take(14)) }, kb = Kb.Number)
         Field("State code (09 = Uttar Pradesh, 07 = Delhi)", v("state_code", "09"), { set("state_code", it) }, kb = Kb.Number)
         Field("Address", v("company_address"), { set("company_address", it) }, singleLine = false, minLines = 2)
         Field("Phone", v("company_phone"), { set("company_phone", it) }, kb = Kb.Phone)

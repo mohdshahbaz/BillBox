@@ -4,7 +4,7 @@ const { h, HttpError, blank } = require('../utils/misc');
 const Y = require('../services/years');
 
 const reg = db.registry;
-const FIELDS = ['company_gstin', 'state_code', 'company_address', 'company_phone', 'invoice_terms'];
+const FIELDS = ['company_gstin', 'company_fssai', 'state_code', 'company_address', 'company_phone', 'invoice_terms'];
 const GSTIN = /^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/;
 
 const profile = (c) => db.withCompany(c.id, () => {
@@ -18,6 +18,8 @@ function validate(b, creating) {
   if (creating && !blank(b.name)) throw new HttpError(400, 'Company name is required');
   if (blank(b.company_gstin) && !GSTIN.test(String(b.company_gstin).toUpperCase())) throw new HttpError(400, 'GSTIN format is not valid');
   if (blank(b.state_code) && !/^\d{2}$/.test(String(b.state_code))) throw new HttpError(400, 'State code must be 2 digits, e.g. 09');
+  const fssai = String(b.company_fssai ?? '').trim();
+  if (fssai && !/^\d{14}$/.test(fssai)) throw new HttpError(400, 'FSSAI number must be 14 digits');
 }
 
 router.get('/companies', h((req, res) => {

@@ -109,6 +109,7 @@ import UniformTypeIdentifiers
             Section {
                 Field("Company / business name", text: b("name")).textInputAutocapitalization(.words)
                 Field("GSTIN (blank if unregistered)", text: b("company_gstin")).textInputAutocapitalization(.characters).autocorrectionDisabled()
+                Field("FSSAI licence number (14 digits, optional)", text: b("company_fssai")).keyboardType(.numberPad)
                 Field("State code (09 = Uttar Pradesh, 07 = Delhi)", text: b("state_code", "09")).keyboardType(.numberPad)
                 Field("Address", text: b("company_address"), axis: .vertical)
                 Field("Phone", text: b("company_phone")).keyboardType(.phonePad)
@@ -130,7 +131,7 @@ import UniformTypeIdentifiers
         busy = true; errorText = nil
         defer { busy = false }
         var body: [String: Any?] = [:]
-        for k in ["name", "company_gstin", "state_code", "company_address", "company_phone", "invoice_terms"] {
+        for k in ["name", "company_gstin", "company_fssai", "state_code", "company_address", "company_phone", "invoice_terms"] {
             body[k] = b(k, k == "state_code" ? "09" : (k == "invoice_terms" ? CompanyEditPage.terms : "")).wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         do {

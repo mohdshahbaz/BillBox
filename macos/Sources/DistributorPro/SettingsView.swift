@@ -139,7 +139,7 @@ import AppKit
     var body: some View {
         FormSheet(title: company == nil ? "New company" : "Edit \(company!.str("name"))", width: 540, canSave: !b("name").wrappedValue.trimmingCharacters(in: .whitespaces).isEmpty, onSave: {
             var body: [String: Any?] = [:]
-            for k in ["name", "company_gstin", "state_code", "company_address", "company_phone", "invoice_terms"] {
+            for k in ["name", "company_gstin", "company_fssai", "state_code", "company_address", "company_phone", "invoice_terms"] {
                 body[k] = b(k, k == "state_code" ? "09" : (k == "invoice_terms" ? "Goods once sold will not be taken back." : "")).wrappedValue
             }
             if let company {
@@ -154,6 +154,7 @@ import AppKit
         }) {
             TextField("Company / business name", text: b("name"))
             TextField("GSTIN (blank if unregistered)", text: b("company_gstin"))
+            TextField("FSSAI licence number (14 digits, optional)", text: b("company_fssai"))
             TextField("State code (09 = Uttar Pradesh, 07 = Delhi)", text: b("state_code", "09"))
             TextField("Address", text: b("company_address"))
             TextField("Phone", text: b("company_phone"))
