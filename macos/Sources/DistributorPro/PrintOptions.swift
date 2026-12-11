@@ -37,7 +37,7 @@ import SwiftUI
         }
         if !isMarg {
             Section {
-                Picker("Typeface", selection: choice("print_marg_font", "serif")) { Text("Classic serif (like Marg)").tag("serif"); Text("Modern").tag("sans") }
+                Picker("Typeface", selection: choice("print_marg_font", printFace(app.settings))) { ForEach(printFaces) { Text($0.title).tag($0.key) } }
                 Toggle("“M/s” before the party's name", isOn: flag("print_marg_ms", true))
             } header: { Text("BillBox design") } footer: {
                 Text("Bill to prints as on a Marg bill; the tax summary is HSN-wise, with Total GST (or IGST for another state).")
@@ -46,7 +46,7 @@ import SwiftUI
         if isMarg {
             Section {
                 Picker("Colour", selection: choice("print_marg_colour", "blue")) { ForEach(margColours, id: \.key) { Text($0.title).tag($0.key) } }
-                Picker("Typeface", selection: choice("print_marg_font", printStyle(app.settings) == "marg" ? "serif" : "sans")) { Text("Classic serif (like Marg)").tag("serif"); Text("Modern").tag("sans") }
+                Picker("Typeface", selection: choice("print_marg_font", printFace(app.settings))) { ForEach(printFaces) { Text($0.title).tag($0.key) } }
                 Picker("Rate and MRP per", selection: choice("print_marg_rate", "box")) { Text("Box (like Marg)").tag("box"); Text("Piece").tag("pcs") }
                 Picker("GST classes at the bottom", selection: choice("print_marg_classes", "all")) {
                     Text("5, 12, 18 and 28 always (like Marg)").tag("all"); Text("Only the rates on the bill").tag("used")
@@ -71,7 +71,8 @@ import SwiftUI
             Toggle("Salesman", isOn: flag("print_salesman", true))
             Toggle("Payment mode and sale type", isOn: flag("print_payment", true))
             Toggle("GST rate-wise table", isOn: flag("print_gst_table", true))
-            Toggle("Terms", isOn: flag("print_terms", true))
+            Toggle("Terms row at the bottom", isOn: flag("print_terms", true))
+            Toggle("Receiver's signature box (beside the bank details)", isOn: flag("print_receiver", true))
             Toggle("Party's previous balance and total due", isOn: flag("print_balance", false))
             Toggle("Item names in CAPITALS", isOn: flag("print_caps", false))
             Toggle("Company and Bill to in CAPITALS", isOn: flag("print_caps_head", false))
@@ -79,7 +80,7 @@ import SwiftUI
                 Text("Boxes and pieces (6 box 6 pcs)").tag("boxpcs"); Text("Pieces only (150 pcs)").tag("pcs")
             }
         } header: { Text("More on the bill") } footer: {
-            Text("Previous balance prints “Previous balance · This bill · Now due” above the amount in words, from the party's ledger.")
+            Text("Previous balance prints “Previous balance · This bill · Now due” above the amount in words, from the party's ledger. Terms row off (with no payment line or note below): the bottom row is left out and the room goes to item rows; page numbers then do not print.")
         }
         Section {
             Picker("Text size", selection: choice("print_font", "normal")) {

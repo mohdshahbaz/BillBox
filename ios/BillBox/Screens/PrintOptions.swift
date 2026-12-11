@@ -37,7 +37,7 @@ import SwiftUI
         }
         if !isMarg {
             Section {
-                Picker("Typeface", selection: choice("print_marg_font", "serif")) { Text("Classic serif (like Marg)").tag("serif"); Text("Modern").tag("sans") }
+                Picker("Typeface", selection: choice("print_marg_font", printFace(app.settings))) { ForEach(printFaces) { Text($0.title).tag($0.key) } }
                 Toggle("“M/s” before the party's name", isOn: flag("print_marg_ms", true))
             } header: { Text("BillBox design") } footer: {
                 Text("Bill to prints as on a Marg bill; the tax summary is HSN-wise, with Total GST (or IGST for another state).")
@@ -46,7 +46,7 @@ import SwiftUI
         if isMarg {
             Section {
                 Picker("Colour", selection: choice("print_marg_colour", "blue")) { ForEach(margColours, id: \.key) { Text($0.title).tag($0.key) } }
-                Picker("Typeface", selection: choice("print_marg_font", printStyle(app.settings) == "marg" ? "serif" : "sans")) { Text("Classic serif (like Marg)").tag("serif"); Text("Modern").tag("sans") }
+                Picker("Typeface", selection: choice("print_marg_font", printFace(app.settings))) { ForEach(printFaces) { Text($0.title).tag($0.key) } }
                 Picker("Rate and MRP per", selection: choice("print_marg_rate", "box")) { Text("Box (like Marg)").tag("box"); Text("Piece").tag("pcs") }
                 Picker("GST classes at the bottom", selection: choice("print_marg_classes", "all")) {
                     Text("5, 12, 18 and 28 always (like Marg)").tag("all"); Text("Only the rates on the bill").tag("used")

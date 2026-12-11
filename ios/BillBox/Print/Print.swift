@@ -155,13 +155,12 @@ func bankLines(_ co: JSON) -> [[(String, String)]] {
 }
 
 /// One line of bank details: bold labels, values after them, " · " between.
-func bankLineText(_ pairs: [(String, String)], size: CGFloat, serif: Bool = false) -> Text {
-    let design: Font.Design = serif ? .serif : .default
+func bankLineText(_ pairs: [(String, String)], size: CGFloat, face: String = "sans") -> Text {
     var t = Text("")
     for (i, p) in pairs.enumerated() {
-        if i > 0 { t = t + Text("  ·  ").font(.system(size: size, design: design)) }
-        if !p.0.isEmpty { t = t + Text(p.0 + ": ").font(.system(size: size, weight: .bold, design: design)) }
-        t = t + Text(p.1).font(.system(size: size, weight: .medium, design: design))
+        if i > 0 { t = t + Text("  ·  ").font(printFont(face, size: size)) }
+        if !p.0.isEmpty { t = t + Text(p.0 + ": ").font(printFont(face, size: size, weight: .bold)) }
+        t = t + Text(p.1).font(printFont(face, size: size, weight: .medium))
     }
     return t
 }
@@ -267,10 +266,39 @@ func hsnGst(_ inv: JSON) -> [HsnGst] {
     return keys.map { k in let a = acc[k]!; return HsnGst(hsn: a.0.isEmpty ? "-" : a.0, rate: a.1, taxable: a.2, cgst: a.3, sgst: a.4, igst: a.5) }
 }
 
-/// Settings › Printing › Typeface: the classic serif (like Marg) or modern letters. The BillBox and Marg designs print in the
-/// serif until another is chosen; Busy and Bizom in modern letters.
-func printSerif(_ co: JSON) -> Bool {
-    co.str("print_marg_font").isEmpty ? ["classic", "marg"].contains(printStyle(co)) : co.str("print_marg_font") != "sans"
+/// Settings › Printing › Typeface. The key is stored as print_marg_font. "sans" and "serif" are the system faces; the BillBox
+/// and Marg designs print in the serif until another is chosen, Busy and Bizom in modern letters.
+struct PrintFace: Identifiable {
+    let key: String
+    let title: String
+    var id: String { key }
+}
+let printFaces: [PrintFace] = [
+    PrintFace(key: "serif", title: "Classic serif (like Marg)"),
+    PrintFace(key: "sans", title: "Modern sans (system)"),
+    PrintFace(key: "helvetica", title: "Helvetica"),
+    PrintFace(key: "arial", title: "Arial"),
+    PrintFace(key: "georgia", title: "Georgia"),
+    PrintFace(key: "times", title: "Times New Roman"),
+    PrintFace(key: "courier", title: "Courier New"),
+]
+func printFace(_ co: JSON) -> String {
+    let v = co.str("print_marg_font")
+    if !v.isEmpty { return v }
+    return ["classic", "marg"].contains(printStyle(co)) ? "serif" : "sans"
+}
+/// The font for a face key and weight. Named faces use their bold or regular cut.
+func printFont(_ face: String, size: CGFloat, weight: Font.Weight = .regular) -> Font {
+    let bold = weight == .bold || weight == .semibold || weight == .heavy || weight == .black
+    switch face {
+    case "serif": return .system(size: size, weight: weight, design: .serif)
+    case "helvetica": return .custom(bold ? "Helvetica-Bold" : "Helvetica", size: size)
+    case "arial": return .custom(bold ? "Arial-BoldMT" : "ArialMT", size: size)
+    case "georgia": return .custom(bold ? "Georgia-Bold" : "Georgia", size: size)
+    case "times": return .custom(bold ? "TimesNewRomanPS-BoldMT" : "TimesNewRomanPSMT", size: size)
+    case "courier": return .custom(bold ? "CourierNewPS-BoldMT" : "CourierNewPSMT", size: size)
+    default: return .system(size: size, weight: weight)
+    }
 }
 
 /// Splits n item rows into pages (row index ranges, always at least one page).
@@ -306,12 +334,12 @@ private let shade = Color.black.opacity(0.09)
 private let widths: [CGFloat?] = [18, nil, 42, 82, 32, 40, 28, 48, 26, 54]
 private let headings = ["#", "Description of goods", "HSN", "Qty (box / pcs)", "MRP", "Rate", "Disc %", "Taxable", "GST %", "Amount"]
 
-private func cell(_ t: String, _ i: Int, _ g: Spec, bold: Bool = false, serif: Bool = false) -> some View {
+private func cell(_ t: String, _ i: Int, _ g: Spec, bold: Bool = false, face: String = "sans") -> some View {
     let right = [3, 4, 5, 6, 7, 8, 9].contains(i)
     let center = i == 0
     let align: Alignment = center ? .center : (right ? .trailing : .leading)
     let w = widths[i].map { $0 * g.cw }
-    return Text(t).font(.system(size: 7 * g.fs, weight: bold ? .semibold : .regular, design: serif ? .serif : .default)).lineLimit(1).minimumScaleFactor(bold ? 0.5 : 0.75)   // headings shrink rather than end in "…"
+    return Text(t).font(printFont(face, size: 7 * g.fs, weight: bold ? .semibold : .regular)).lineLimit(1).minimumScaleFactor(bold ? 0.5 : 0.75)   // headings shrink rather than end in "…"
         .padding(.horizontal, 3)
         .frame(width: w, alignment: align)
         .frame(maxWidth: w == nil ? .infinity : nil, alignment: align)
@@ -329,9 +357,9 @@ func printedColumns(_ co: JSON) -> [Int] {
 }
 
 /// One table row. `height` nil = fill the remaining height (the empty part of the table, so the column lines run to the bottom).
-private func rowView(_ v: [String], _ g: Spec, height: CGFloat?, bold: Bool = false, cols: [Int] = Array(0..<10), serif: Bool = false) -> some View {
+private func rowView(_ v: [String], _ g: Spec, height: CGFloat?, bold: Bool = false, cols: [Int] = Array(0..<10), face: String = "sans") -> some View {
     HStack(spacing: 0) {
-        ForEach(cols, id: \.self) { i in cell(v[i], i, g, bold: bold, serif: serif) }
+        ForEach(cols, id: \.self) { i in cell(v[i], i, g, bold: bold, face: face) }
     }
     .frame(height: height)
     .frame(maxHeight: height == nil ? .infinity : nil)
@@ -381,9 +409,9 @@ private func vRule(_ w: CGFloat = ruleLine, color: Color = ink) -> some View {
     private var tableHeight: CGFloat { g.inner - (first ? g.headFirst : g.headNext) - g.foot - (last ? g.totals : 0) }
 
     /// Settings › Printing › Typeface (classic serif like Marg unless Modern is chosen)
-    private var serif: Bool { printSerif(co) }
+    private var face: String { printFace(co) }
     private func t(_ s: String, _ size: CGFloat = 7, bold: Bool = false, weight: Font.Weight? = nil) -> Text {
-        Text(s).font(.system(size: size * g.fs, weight: weight ?? (bold ? .bold : .regular), design: serif ? .serif : .default))
+        Text(s).font(printFont(face, size: size * g.fs, weight: weight ?? (bold ? .bold : .regular)))
     }
 
     var body: some View {
@@ -396,16 +424,16 @@ private func vRule(_ w: CGFloat = ruleLine, color: Color = ink) -> some View {
             hRule(frameLine)
             // the item table: shaded heading row, light rule under every item, column lines down to the bottom
             VStack(spacing: 0) {
-                rowView(headingsFor, g, height: g.tableHead, bold: true, cols: cols, serif: serif).background(shade)
+                rowView(headingsFor, g, height: g.tableHead, bold: true, cols: cols, face: face).background(shade)
                 ForEach(Array(rows), id: \.self) { i in
                     let l = lines[i]
                     rowView(["\(i + 1)", Fmt.cut(co.str("print_caps") == "1" ? l.str("item_name").uppercased() : l.str("item_name"), g.fs > 1 ? 52 : 56), l.str("hsn"),
                              qtyText(l, pieces: co.str("print_qty") == "pcs"),
                              l.num("mrp") > 0 ? Fmt.qty(l.num("mrp")) : "", Fmt.amount(l.num("rate")),
                              l.num("disc_pct") > 0 ? Fmt.qty(l.num("disc_pct")) : "", Fmt.amount(l.num("taxable")),
-                             Fmt.qty(l.num("gst_rate")), Fmt.amount(l.num("amount"))], g, height: g.rowH, cols: cols, serif: serif)
+                             Fmt.qty(l.num("gst_rate")), Fmt.amount(l.num("amount"))], g, height: g.rowH, cols: cols, face: face)
                 }
-                rowView(Array(repeating: "", count: 10), g, height: nil, cols: cols, serif: serif)
+                rowView(Array(repeating: "", count: 10), g, height: nil, cols: cols, face: face)
             }
             .frame(width: W, height: tableHeight, alignment: .top)
             .overlay(gridLines(rowCount: rows.count))
@@ -851,7 +879,7 @@ private func vRule(_ w: CGFloat = ruleLine, color: Color = ink) -> some View {
                 // the bank details, in three short lines in the footer: no room is taken from the items
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(bank.enumerated()), id: \.offset) { _, l in
-                        bankLineText(l, size: 6.3 * g.fs, serif: serif).lineLimit(1).minimumScaleFactor(0.65)
+                        bankLineText(l, size: 6.3 * g.fs, face: face).lineLimit(1).minimumScaleFactor(0.65)
                     }
                     if pages > 1 { t("Page \(page + 1) of \(pages)", 6).foregroundStyle(muted) }
                 }

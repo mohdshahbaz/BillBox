@@ -2,7 +2,7 @@ import SwiftUI
 import AppKit
 import PDFKit
 
-// MARK: - Layouts and geometry
+// MARK: - Layouts and geometry (the same code as the iPhone app)
 
 enum PrintLayout: String, CaseIterable, Identifiable {
     case halfSheets, a4TwoUp, single, a4Full, a4FullOriginal
@@ -88,8 +88,13 @@ struct Spec {
         if inv.num("paid") > 0 && inv.num("paid") < inv.num("total") - 0.005 { n += 1 }
         let right = CGFloat(n) * 9 * f + 6 + 17 * f
         let left = leftOther(co, inv, f)
-        let need = (max(right, left) + 2).rounded(.up)
-        return Spec(w: w, h: h, m: m, rowH: rowH, tableHead: tableHead, foot: foot, totals: min(totals, need),
+        let sig: CGFloat = signatureInBand(co) || receiverInBand(co) ? 26 * f : 0
+        let need = (max(right, left, sig) + 2).rounded(.up)
+        let banded = Spec(w: w, h: h, m: m, rowH: rowH, tableHead: tableHead, foot: foot, totals: min(totals, need),
+                          strip: strip, sellerBand: sellerBand, buyerBand: buyerBand, headNext: headNext, fs: fs, cw: cw)
+        // the footer then holds one line of terms; kept full height when the bank lines still have to print there
+        guard signatureInBand(co), bankLines(co).isEmpty || bankTabFits(co, inv, banded) else { return banded }
+        return Spec(w: w, h: h, m: m, rowH: rowH, tableHead: tableHead, foot: footerEmpty(co) ? 0 : (foot * 0.6).rounded(), totals: banded.totals,
                     strip: strip, sellerBand: sellerBand, buyerBand: buyerBand, headNext: headNext, fs: fs, cw: cw)
     }
 
@@ -115,6 +120,19 @@ struct Spec {
 
 /// Settings › Printing › Compact totals (on unless switched off): the GST and bank details take less room, for more item rows.
 func compactPrint(_ co: JSON) -> Bool { co.str("print_compact") != "0" }
+/// With compact totals the signature ("For <company>" / Authorised Signatory) sits in the totals band, right of the bank details
+/// behind a ruled line, and the footer keeps one line of terms: the room saved goes to item rows.
+func signatureInBand(_ co: JSON) -> Bool { compactPrint(co) && co.str("print_signature") != "0" }
+/// Width of that signature block in the totals band.
+func signatureBandWidth(_ g: Spec) -> CGFloat { 100 * g.cw }
+/// Settings › Printing › Receiver's signature box: an empty box for the buyer's signature, between the bank details and yours.
+func receiverInBand(_ co: JSON) -> Bool { compactPrint(co) && co.str("print_receiver") != "0" }
+func receiverBandWidth(_ g: Spec) -> CGFloat { 86 * g.cw }
+/// Nothing left for the footer row (terms off or empty, no payment line, no note): the row is left out and its room goes to items.
+func footerEmpty(_ co: JSON) -> Bool {
+    (co.str("print_terms") == "0" || co.str("invoice_terms").trimmingCharacters(in: .whitespaces).isEmpty)
+        && co.str("print_bank").isEmpty && co.str("print_note").isEmpty
+}
 
 /// The bank details printed above the amount in words, one per line, in this order; empty ones are left out.
 let bankFields: [(key: String, label: String, title: String)] = [
@@ -137,13 +155,12 @@ func bankLines(_ co: JSON) -> [[(String, String)]] {
 }
 
 /// One line of bank details: bold labels, values after them, " · " between.
-func bankLineText(_ pairs: [(String, String)], size: CGFloat, serif: Bool = false) -> Text {
-    let design: Font.Design = serif ? .serif : .default
+func bankLineText(_ pairs: [(String, String)], size: CGFloat, face: String = "sans") -> Text {
     var t = Text("")
     for (i, p) in pairs.enumerated() {
-        if i > 0 { t = t + Text("  ·  ").font(.system(size: size, design: design)) }
-        if !p.0.isEmpty { t = t + Text(p.0 + ": ").font(.system(size: size, weight: .bold, design: design)) }
-        t = t + Text(p.1).font(.system(size: size, weight: .medium, design: design))
+        if i > 0 { t = t + Text("  ·  ").font(printFont(face, size: size)) }
+        if !p.0.isEmpty { t = t + Text(p.0 + ": ").font(printFont(face, size: size, weight: .bold)) }
+        t = t + Text(p.1).font(printFont(face, size: size, weight: .medium))
     }
     return t
 }
@@ -161,7 +178,9 @@ func bankSize(_ co: JSON) -> (scale: CGFloat, width: CGFloat) {
 /// The bank details as (label, value) rows for the aligned block above "Amount in words": Bank, A/c name, A/c no., IFSC, Branch, Address.
 func bankTabRows(_ co: JSON) -> [(String, String)] { bankLines(co).flatMap { $0 }.map { ($0.0.isEmpty ? "Address" : $0.0, $0.1) } }
 /// Height of that block: a small heading and one line per row.
-func bankTabHeight(_ co: JSON, _ fs: CGFloat) -> CGFloat { let n = bankTabRows(co).count; return n == 0 ? 0 : CGFloat((n + 1) / 2) * 7.6 * fs * bankSize(co).scale }
+func bankTabHeight(_ co: JSON, _ fs: CGFloat) -> CGFloat { let n = bankTabRows(co).count; return n == 0 ? 0 : CGFloat((n + 1) / 2) * bankRowH * fs * bankSize(co).scale }
+/// Height of one bank row in the totals band.
+let bankRowH: CGFloat = 7.0
 /// Height of the left side of the totals band above "Amount in words": GST table and balance line.
 func leftTop(_ co: JSON, _ inv: JSON, _ f: CGFloat) -> CGFloat {
     func on(_ k: String) -> Bool { co.str(k).isEmpty || co.str(k) != "0" }
@@ -172,18 +191,40 @@ func leftTop(_ co: JSON, _ inv: JSON, _ f: CGFloat) -> CGFloat {
 }
 /// Height the left side of the band needs in all: the bank block shares the height of "Amount in words".
 func leftOther(_ co: JSON, _ inv: JSON, _ f: CGFloat) -> CGFloat {
-    let words: CGFloat = co.str("print_words") != "0" ? 7 * f + 2 * 9.2 * f : 0
+    let words: CGFloat = co.str("print_words") != "0" ? 6.5 * f + 2 * 8.5 * f : 0
     return leftTop(co, inv, f) + max(words, bankTabHeight(co, f))
 }
 /// Rows per column of the bank block: one column when every row fits the free height of the band (above and beside "Amount in words"), else two.
 func bankTabPer(_ co: JSON, _ inv: JSON, _ g: Spec) -> Int {
     let n = bankTabRows(co).count
     if n == 0 { return 0 }
-    let fit = Int((g.totals - leftTop(co, inv, g.fs) - 2) / (7.6 * g.fs * bankSize(co).scale))
+    let fit = Int((g.totals - leftTop(co, inv, g.fs) - 2) / (bankRowH * g.fs * bankSize(co).scale))
     return n <= fit ? n : (n + 1) / 2
 }
 /// True when the bank block fits in the totals band of this page design (otherwise the bank lines stay in the footer).
-func bankTabFits(_ co: JSON, _ inv: JSON, _ g: Spec) -> Bool { bankTabHeight(co, g.fs) > 0 && leftOther(co, inv, g.fs) + 2 <= g.totals + 0.5 }
+func bankTabFits(_ co: JSON, _ inv: JSON, _ g: Spec) -> Bool {
+    bankTabHeight(co, g.fs) > 0 && leftOther(co, inv, g.fs) + 2 <= g.totals + 0.5 && bankTabWide(co, inv, g)
+}
+/// Smallest scale a bank value may shrink to in the totals band; below that the bank lines go to the footer instead.
+let bankValueMinScale: CGFloat = 0.6
+/// True when every bank value fits its column of the totals band at `bankValueMinScale` or more, so no account number or
+/// IFSC is ever cut off with "…". The widths are the ones `InvoicePage` uses (totals column, signature and receiver boxes,
+/// the bank block's share). Text width is estimated at 0.6 em per character (semibold, digits and capitals).
+func bankTabWide(_ co: JSON, _ inv: JSON, _ g: Spec) -> Bool {
+    let rows = bankTabRows(co)
+    guard !rows.isEmpty else { return false }
+    let sig = signatureInBand(co), recv = receiverInBand(co)
+    let sumW = (sig || recv ? 176 : 186) * g.cw
+    let leftW = g.contentW - sumW - 12 - (sig ? signatureBandWidth(g) : 0) - (recv ? receiverBandWidth(g) : 0)
+    let share: CGFloat = recv ? 0.66 : sig ? min(0.8, bankSize(co).width + 0.12) : bankSize(co).width
+    let sc = bankSize(co).scale
+    let per = max(1, bankTabPer(co, inv, g))
+    let cols = CGFloat((rows.count + per - 1) / per)
+    let colW = (leftW * share - 6 - 8 * (cols - 1)) / cols
+    let valueW = colW - 32 * g.cw * sc - 4
+    let longest = rows.map { CGFloat($0.1.count) }.max() ?? 0
+    return longest * 7 * sc * 0.6 * bankValueMinScale <= valueW
+}
 
 func bankRows(_ co: JSON) -> [(String, String)] {
     if co.str("print_bank_block") == "0" { return [] }
@@ -225,10 +266,39 @@ func hsnGst(_ inv: JSON) -> [HsnGst] {
     return keys.map { k in let a = acc[k]!; return HsnGst(hsn: a.0.isEmpty ? "-" : a.0, rate: a.1, taxable: a.2, cgst: a.3, sgst: a.4, igst: a.5) }
 }
 
-/// Settings › Printing › Typeface: the classic serif (like Marg) or modern letters. The BillBox and Marg designs print in the
-/// serif until another is chosen; Busy and Bizom in modern letters.
-func printSerif(_ co: JSON) -> Bool {
-    co.str("print_marg_font").isEmpty ? ["classic", "marg"].contains(printStyle(co)) : co.str("print_marg_font") != "sans"
+/// Settings › Printing › Typeface. The key is stored as print_marg_font. "sans" and "serif" are the system faces; the BillBox
+/// and Marg designs print in the serif until another is chosen, Busy and Bizom in modern letters.
+struct PrintFace: Identifiable {
+    let key: String
+    let title: String
+    var id: String { key }
+}
+let printFaces: [PrintFace] = [
+    PrintFace(key: "serif", title: "Classic serif (like Marg)"),
+    PrintFace(key: "sans", title: "Modern sans (system)"),
+    PrintFace(key: "helvetica", title: "Helvetica"),
+    PrintFace(key: "arial", title: "Arial"),
+    PrintFace(key: "georgia", title: "Georgia"),
+    PrintFace(key: "times", title: "Times New Roman"),
+    PrintFace(key: "courier", title: "Courier New"),
+]
+func printFace(_ co: JSON) -> String {
+    let v = co.str("print_marg_font")
+    if !v.isEmpty { return v }
+    return ["classic", "marg"].contains(printStyle(co)) ? "serif" : "sans"
+}
+/// The font for a face key and weight. Named faces use their bold or regular cut.
+func printFont(_ face: String, size: CGFloat, weight: Font.Weight = .regular) -> Font {
+    let bold = weight == .bold || weight == .semibold || weight == .heavy || weight == .black
+    switch face {
+    case "serif": return .system(size: size, weight: weight, design: .serif)
+    case "helvetica": return .custom(bold ? "Helvetica-Bold" : "Helvetica", size: size)
+    case "arial": return .custom(bold ? "Arial-BoldMT" : "ArialMT", size: size)
+    case "georgia": return .custom(bold ? "Georgia-Bold" : "Georgia", size: size)
+    case "times": return .custom(bold ? "TimesNewRomanPS-BoldMT" : "TimesNewRomanPSMT", size: size)
+    case "courier": return .custom(bold ? "CourierNewPS-BoldMT" : "CourierNewPSMT", size: size)
+    default: return .system(size: size, weight: weight)
+    }
 }
 
 /// Splits n item rows into pages (row index ranges, always at least one page).
@@ -256,18 +326,20 @@ private let muted = Color.black.opacity(0.62)
 private let frameLine: CGFloat = 1.1      // outer frame and band dividers
 private let ruleLine: CGFloat = 0.6       // inner dividers
 private let outerLine: CGFloat = 2.0      // the outer border of the bill (thicker than the band dividers)
+/// The grey dividers of the totals band (words | bank | receiver | signature): one style for all of them.
+private let bandDividerWidth: CGFloat = 0.7
 private let shade = Color.black.opacity(0.09)
 
 /// Column widths (points, before the page multiplier). The Item column takes whatever is left.
 private let widths: [CGFloat?] = [18, nil, 42, 82, 32, 40, 28, 48, 26, 54]
 private let headings = ["#", "Description of goods", "HSN", "Qty (box / pcs)", "MRP", "Rate", "Disc %", "Taxable", "GST %", "Amount"]
 
-private func cell(_ t: String, _ i: Int, _ g: Spec, bold: Bool = false, serif: Bool = false) -> some View {
+private func cell(_ t: String, _ i: Int, _ g: Spec, bold: Bool = false, face: String = "sans") -> some View {
     let right = [3, 4, 5, 6, 7, 8, 9].contains(i)
     let center = i == 0
     let align: Alignment = center ? .center : (right ? .trailing : .leading)
     let w = widths[i].map { $0 * g.cw }
-    return Text(t).font(.system(size: 7 * g.fs, weight: bold ? .semibold : .regular, design: serif ? .serif : .default)).lineLimit(1).minimumScaleFactor(0.75)
+    return Text(t).font(printFont(face, size: 7 * g.fs, weight: bold ? .semibold : .regular)).lineLimit(1).minimumScaleFactor(bold ? 0.5 : 0.75)   // headings shrink rather than end in "…"
         .padding(.horizontal, 3)
         .frame(width: w, alignment: align)
         .frame(maxWidth: w == nil ? .infinity : nil, alignment: align)
@@ -285,9 +357,9 @@ func printedColumns(_ co: JSON) -> [Int] {
 }
 
 /// One table row. `height` nil = fill the remaining height (the empty part of the table, so the column lines run to the bottom).
-private func rowView(_ v: [String], _ g: Spec, height: CGFloat?, bold: Bool = false, cols: [Int] = Array(0..<10), serif: Bool = false) -> some View {
+private func rowView(_ v: [String], _ g: Spec, height: CGFloat?, bold: Bool = false, cols: [Int] = Array(0..<10), face: String = "sans") -> some View {
     HStack(spacing: 0) {
-        ForEach(cols, id: \.self) { i in cell(v[i], i, g, bold: bold, serif: serif) }
+        ForEach(cols, id: \.self) { i in cell(v[i], i, g, bold: bold, face: face) }
     }
     .frame(height: height)
     .frame(maxHeight: height == nil ? .infinity : nil)
@@ -337,9 +409,9 @@ private func vRule(_ w: CGFloat = ruleLine, color: Color = ink) -> some View {
     private var tableHeight: CGFloat { g.inner - (first ? g.headFirst : g.headNext) - g.foot - (last ? g.totals : 0) }
 
     /// Settings › Printing › Typeface (classic serif like Marg unless Modern is chosen)
-    private var serif: Bool { printSerif(co) }
+    private var face: String { printFace(co) }
     private func t(_ s: String, _ size: CGFloat = 7, bold: Bool = false, weight: Font.Weight? = nil) -> Text {
-        Text(s).font(.system(size: size * g.fs, weight: weight ?? (bold ? .bold : .regular), design: serif ? .serif : .default))
+        Text(s).font(printFont(face, size: size * g.fs, weight: weight ?? (bold ? .bold : .regular)))
     }
 
     var body: some View {
@@ -352,22 +424,24 @@ private func vRule(_ w: CGFloat = ruleLine, color: Color = ink) -> some View {
             hRule(frameLine)
             // the item table: shaded heading row, light rule under every item, column lines down to the bottom
             VStack(spacing: 0) {
-                rowView(headingsFor, g, height: g.tableHead, bold: true, cols: cols, serif: serif).background(shade)
+                rowView(headingsFor, g, height: g.tableHead, bold: true, cols: cols, face: face).background(shade)
                 ForEach(Array(rows), id: \.self) { i in
                     let l = lines[i]
                     rowView(["\(i + 1)", Fmt.cut(co.str("print_caps") == "1" ? l.str("item_name").uppercased() : l.str("item_name"), g.fs > 1 ? 52 : 56), l.str("hsn"),
                              qtyText(l, pieces: co.str("print_qty") == "pcs"),
                              l.num("mrp") > 0 ? Fmt.qty(l.num("mrp")) : "", Fmt.amount(l.num("rate")),
                              l.num("disc_pct") > 0 ? Fmt.qty(l.num("disc_pct")) : "", Fmt.amount(l.num("taxable")),
-                             Fmt.qty(l.num("gst_rate")), Fmt.amount(l.num("amount"))], g, height: g.rowH, cols: cols, serif: serif)
+                             Fmt.qty(l.num("gst_rate")), Fmt.amount(l.num("amount"))], g, height: g.rowH, cols: cols, face: face)
                 }
-                rowView(Array(repeating: "", count: 10), g, height: nil, cols: cols, serif: serif)
+                rowView(Array(repeating: "", count: 10), g, height: nil, cols: cols, face: face)
             }
             .frame(width: W, height: tableHeight, alignment: .top)
             .overlay(gridLines(rowCount: rows.count))
             if last { hRule(frameLine); totalsBlock.frame(width: W).clipped() }
-            hRule(frameLine)
-            footer
+            if g.foot > 0 {
+                hRule(frameLine)
+                footer
+            }
         }
         .frame(width: W, height: g.inner + 3.6, alignment: .top)
         .clipped()
@@ -443,16 +517,60 @@ private func vRule(_ w: CGFloat = ruleLine, color: Color = ink) -> some View {
 
     /// One shaded line: title, number, date, salesman, payment (or a debit note's reference), and which copy it is.
     private var infoRow: some View {
-        HStack(spacing: 10) {
-            t(docTitle, 8.5, bold: true)
-            ForEach(Array(details.enumerated()), id: \.offset) { _, kv in
-                HStack(spacing: 3) {
-                    t(kv.0 + ":", 6.5).foregroundStyle(muted)
-                    t(kv.1, 7.5, bold: kv.2).lineLimit(1).minimumScaleFactor(0.6)
-                }
+        let d = details
+        let left = Array(d.prefix(2)), right = Array(d.dropFirst(2))
+        func item(_ kv: (String, String, Bool)) -> some View {
+            HStack(alignment: .firstTextBaseline, spacing: 3) {
+                t(kv.0 + ":", 6.5).foregroundStyle(muted)
+                t(kv.1, 7.5, bold: kv.2).lineLimit(1).minimumScaleFactor(0.6)
             }
-            Spacer(minLength: 4)
-            t(copy, 6, bold: true).lineLimit(1)
+        }
+        let leftPart = HStack(alignment: .firstTextBaseline, spacing: 10) {
+            ForEach(Array(left.enumerated()), id: \.offset) { _, kv in item(kv) }
+        }
+        let rightPart = HStack(alignment: .firstTextBaseline, spacing: 10) {
+            ForEach(Array(right.enumerated()), id: \.offset) { _, kv in item(kv) }
+            if !copy.isEmpty { t(copy, 6, bold: true).lineLimit(1).minimumScaleFactor(0.7).layoutPriority(1) }
+        }
+        // the packed row: salesman and payment at full size, the copy label takes what is left (down to half size)
+        let rightPacked = HStack(alignment: .firstTextBaseline, spacing: 8) {
+            ForEach(Array(right.enumerated()), id: \.offset) { _, kv in item(kv).fixedSize() }
+            if !copy.isEmpty { t(copy, 6, bold: true).lineLimit(1).minimumScaleFactor(0.5) }
+        }
+        let title = t(docTitle, 8.5, bold: true).lineLimit(1).fixedSize()
+        // three parts on one baseline: the outer two take equal widths, so the title stays in the centre of the row.
+        // When the right side (salesman, payment, a long copy label) would not fit half the row, the title moves left
+        // instead, so nothing is cut off with "…". Each half measures both sides, so it is as wide as the wider one.
+        return ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                ZStack(alignment: .leading) { leftPart.fixedSize(); rightPart.fixedSize().hidden() }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                title
+                ZStack(alignment: .trailing) { leftPart.fixedSize().hidden(); rightPart.fixedSize() }
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                leftPart.fixedSize()
+                Spacer(minLength: 4)
+                title
+                Spacer(minLength: 4)
+                rightPacked.layoutPriority(1)
+            }
+            // still too wide (long bill number on a full A4 page): the copy label goes on two lines
+            HStack(alignment: .center, spacing: 8) {
+                leftPart.fixedSize()
+                Spacer(minLength: 4)
+                title
+                Spacer(minLength: 4)
+                HStack(alignment: .center, spacing: 8) {
+                    ForEach(Array(right.enumerated()), id: \.offset) { _, kv in item(kv).fixedSize() }
+                    if !copy.isEmpty {
+                        t(copy, 5.5, bold: true).lineLimit(2).minimumScaleFactor(0.6).multilineTextAlignment(.trailing)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .layoutPriority(1)
+            }
         }
         .padding(.horizontal, 5)
         .frame(height: g.strip)
@@ -538,32 +656,81 @@ private func vRule(_ w: CGFloat = ruleLine, color: Color = ink) -> some View {
                 }
                 if on("print_words") || bankTab {
                     // the bank details sit beside "Amount in words" (the words take the left 42%), so they need no extra height
-                    let leftW = g.contentW - 186 * g.cw - 12   // inside the margins and the 6 pt padding each side
+                    let leftW = g.contentW - sumW - 12 - (sigHere ? signatureBandWidth(g) : 0) - (recvHere ? receiverBandWidth(g) : 0)   // inside the margins and the 6 pt padding each side
                     HStack(alignment: .bottom, spacing: 0) {
                         if on("print_words") {
                             VStack(alignment: .leading, spacing: 1.5) {
-                                t("Amount in words", 6, bold: true).foregroundStyle(muted)
-                                t(inv.str("amount_words"), 7.5, weight: .semibold).lineLimit(2).minimumScaleFactor(0.65).fixedSize(horizontal: false, vertical: true)
+                                t("Amount in words", 5.5, bold: true).foregroundStyle(muted)
+                                t(inv.str("amount_words"), recvHere ? 6.5 : 7, weight: .semibold).lineLimit(recvHere ? 3 : 2).minimumScaleFactor(0.65).fixedSize(horizontal: false, vertical: true)
                             }
-                            .frame(width: bankTab ? leftW * (1 - bankSize(co).width - 0.02) : nil, alignment: .topLeading)
+                            .frame(width: bankTab ? leftW * (1 - bankShare - 0.02) : nil, alignment: .topLeading)
                         }
                         // the bank details start right after the words (Settings › Printing › Bank details size sets how much room they get)
-                        if bankTab { bankTabBlock.frame(width: leftW * bankSize(co).width, alignment: .topLeading).padding(.leading, leftW * 0.02) }
+                        if bankTab { bankTabBlock.frame(width: leftW * bankShare, alignment: .topLeading).padding(.leading, leftW * 0.02) }
                     }
+                    .frame(maxHeight: .infinity, alignment: .bottom)
+                    .layoutPriority(1)
                 }
             }
             .padding(.horizontal, 6).padding(.vertical, 4)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .frame(width: bandLeftW, alignment: .topLeading)
+            .frame(maxHeight: .infinity, alignment: .topLeading)
+            .clipped()
+            if recvHere {
+                // an empty box for the buyer to sign, between the bank details and the company's signature
+                VStack(spacing: 2) {
+                    Spacer(minLength: 0)
+                    Rectangle().fill(muted.opacity(0.7)).frame(height: 0.5).padding(.horizontal, 6)
+                    t("Receiver's Signature", 6.5).foregroundStyle(muted).lineLimit(1).minimumScaleFactor(0.7)
+                }
+                .padding(.horizontal, 4).padding(.vertical, 4)
+                .frame(width: receiverBandWidth(g))
+                .frame(maxHeight: .infinity)
+            }
+            if sigHere {
+                // the company's signature, beside the bank details behind a ruled line: the footer keeps only the terms
+                VStack(spacing: 2) {
+                    t(hc("For \(companyName)"), 7, bold: true).lineLimit(2).minimumScaleFactor(0.7).multilineTextAlignment(.center)
+                    Spacer(minLength: 0)
+                    Rectangle().fill(muted.opacity(0.7)).frame(height: 0.5).padding(.horizontal, 6)
+                    t("Authorised Signatory", 6.5).foregroundStyle(muted).lineLimit(1).minimumScaleFactor(0.7)
+                }
+                .padding(.horizontal, 5).padding(.vertical, 4)
+                .frame(width: signatureBandWidth(g))
+                .frame(maxHeight: .infinity)
+            }
             sumColumn
                 .frame(maxHeight: .infinity)
                 // the line between "Amount in words" and the totals, down beside GRAND TOTAL to the frame
                 .overlay(alignment: .leading) { vRule(frameLine) }
         }
         .frame(height: g.totals, alignment: .top)
+        // the grey lines before the receiver's box and before the company's signature, drawn as vector strokes at their
+        // measured places (a ruled view inside these boxes did not print), inset 4 pt like the one beside the bank details
+        .overlay(alignment: .topLeading) {
+            Canvas { ctx, size in
+                var xs: [CGFloat] = []
+                if recvHere { xs.append(bandLeftW) }
+                if sigHere { xs.append(bandLeftW + (recvHere ? receiverBandWidth(g) : 0)) }
+                var p = Path()
+                for x in xs { p.move(to: CGPoint(x: x, y: 4)); p.addLine(to: CGPoint(x: x, y: size.height - 4)) }
+                ctx.stroke(p, with: .color(muted), lineWidth: bandDividerWidth)
+            }
+            .allowsHitTesting(false)
+        }
     }
 
     /// The bank details sit in the totals band, left of the totals, on the last page when they fit there.
     private var bankTab: Bool { page == pages - 1 && bankTabFits(co, inv, g) }
+    /// The signature prints in the totals band (last page) instead of the footer.
+    private var sigHere: Bool { page == pages - 1 && signatureInBand(co) }
+    private var recvHere: Bool { page == pages - 1 && receiverInBand(co) }
+    /// Width of the totals column: a little narrower when the signature boxes share the band.
+    private var sumW: CGFloat { (sigHere || recvHere ? 176 : 186) * g.cw }
+    /// Width of the band's left side (GST table, words, bank): what the signature boxes and the totals column leave.
+    private var bandLeftW: CGFloat { g.contentW - sumW - (sigHere ? signatureBandWidth(g) : 0) - (recvHere ? receiverBandWidth(g) : 0) }
+    /// The bank block's share of the band's left side; with the signature boxes beside it the words wrap narrower so the bank keeps its width.
+    private var bankShare: CGFloat { recvHere ? 0.66 : sigHere ? min(0.8, bankSize(co).width + 0.12) : bankSize(co).width }
 
     /// The bank details as a small table: one column when every row fits the free height of the band (above and beside "Amount in
     /// words"), else two; labels, a tab, then the values, lined up, behind a fine divider.
@@ -577,18 +744,19 @@ private func vRule(_ w: CGFloat = ruleLine, color: Color = ink) -> some View {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(cols[c].enumerated()), id: \.offset) { _, r in
                         HStack(alignment: .firstTextBaseline, spacing: 4) {
-                            t(r.0 + ":", 6.5 * sc, bold: true).lineLimit(1).minimumScaleFactor(0.8).frame(width: 36 * g.cw * sc, alignment: .leading)
-                            t(r.1, 7.5 * sc, weight: .semibold).lineLimit(1).minimumScaleFactor(0.8)
+                            t(r.0 + ":", 6 * sc, bold: true).lineLimit(1).minimumScaleFactor(0.8).frame(width: 32 * g.cw * sc, alignment: .leading)
+                            t(r.1, 7 * sc, weight: .semibold).lineLimit(1).minimumScaleFactor(bankValueMinScale)
                         }
-                        .frame(height: 7.6 * g.fs * sc, alignment: .leading)
+                        .frame(height: bankRowH * g.fs * sc, alignment: .leading)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .topLeading)
             }
         }
         .padding(.leading, 6)
-        // the grey divider between "Amount in words" and the bank details (same style as on the iPhone)
-        .overlay(alignment: .leading) { vRule(0.7, color: muted) }
+        .frame(maxHeight: .infinity, alignment: .bottomLeading)
+        // the divider between "Amount in words" and the bank details (the band's 4 pt padding is already round it)
+        .overlay(alignment: .leading) { vRule(bandDividerWidth, color: muted) }
     }
 
     /// Bank details, one per line with the labels lined up (BANK NAME:, ACCOUNT NUMBER: …).
@@ -613,7 +781,9 @@ private func vRule(_ w: CGFloat = ruleLine, color: Color = ink) -> some View {
             let inter = inv.str("supply") == "INTER" || (inv.num("igst") > 0 && inv.num("cgst") == 0)
             let heads = inter ? ["HSN", "GST %", "Taxable", "IGST"] : ["HSN", "GST %", "Taxable", "CGST", "SGST", "Total GST"]
             let rows = hsnGst(inv)
-            func w(_ h: String) -> CGFloat { (h == "HSN" ? 52 : h == "GST %" ? 32 : 50) * g.cw }
+            let natural = heads.reduce(CGFloat(0)) { $0 + ($1 == "HSN" ? 52 : $1 == "GST %" ? 32 : 50) * g.cw }
+            let fit = min(1, (bandLeftW - 12) / natural)   // beside the signature boxes the columns narrow (figures shrink to fit)
+            func w(_ h: String) -> CGFloat { (h == "HSN" ? 52 : h == "GST %" ? 32 : 50) * g.cw * fit }
             func vals(_ r: HsnGst) -> [String] {
                 inter ? [r.hsn, Fmt.qty(r.rate), Fmt.amount(r.taxable), Fmt.amount(r.igst)]
                       : [r.hsn, Fmt.qty(r.rate), Fmt.amount(r.taxable), Fmt.amount(r.cgst), Fmt.amount(r.sgst), Fmt.amount(r.gst)]
@@ -668,7 +838,7 @@ private func vRule(_ w: CGFloat = ruleLine, color: Color = ink) -> some View {
                 .frame(height: (compactPrint(co) ? 17 : 19) * g.fs)
                 .background(shade)
             }
-            .frame(width: 186 * g.cw)
+            .frame(width: sumW)
     }
 
     private func sumRow(_ a: String, _ v: Double) -> some View {
@@ -678,15 +848,20 @@ private func vRule(_ w: CGFloat = ruleLine, color: Color = ink) -> some View {
 
     /// Terms (and your own lines) on the left, the bank details in the middle, the company's signature block on the right.
     private var footer: some View {
-        let bank: [[(String, String)]] = bankTab ? [] : bankLines(co)
+        let slim = signatureInBand(co)
+        // slim footer: the bank lines print here only on the last page when they did not fit the totals band
+        let bank: [[(String, String)]] = bankTab || (slim && page != pages - 1) ? [] : bankLines(co)
         // fixed shares of the width, so long bank lines can never push the terms or the signature off the page
         let W = g.contentW - 12
-        let sigW: CGFloat = bank.isEmpty ? (W - 16) / 3 : 130 * g.cw
-        let leftW: CGFloat = bank.isEmpty ? (W - 16) / 3 : (W - sigW - 16) * 0.40
+        let sigW: CGFloat = slim ? 0 : bank.isEmpty ? (W - 16) / 3 : 130 * g.cw
+        let leftW: CGFloat = bank.isEmpty ? (slim ? (W - 16) * 0.6 : (W - 16) / 3) : (W - sigW - 16) * 0.40
         let midW: CGFloat = W - sigW - leftW - 16
         return HStack(alignment: .top, spacing: 8) {
             VStack(alignment: .leading, spacing: 1) {
-                if on("print_terms") && !co.str("invoice_terms").isEmpty {
+                if slim && on("print_terms") && !co.str("invoice_terms").isEmpty {
+                    (Text("Terms: ").font(.system(size: 6, weight: .bold)).foregroundColor(muted) + Text(co.str("invoice_terms")).font(.system(size: 6.5)))
+                        .lineLimit(1).minimumScaleFactor(0.7)
+                } else if on("print_terms") && !co.str("invoice_terms").isEmpty {
                     t("Terms", 6, bold: true).foregroundStyle(muted)
                     t(co.str("invoice_terms"), 6.5).lineLimit(co.str("print_bank").isEmpty ? 2 : 1).fixedSize(horizontal: false, vertical: true)
                 }
@@ -704,20 +879,20 @@ private func vRule(_ w: CGFloat = ruleLine, color: Color = ink) -> some View {
                 // the bank details, in three short lines in the footer: no room is taken from the items
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(bank.enumerated()), id: \.offset) { _, l in
-                        bankLineText(l, size: 6.3 * g.fs, serif: serif).lineLimit(1).minimumScaleFactor(0.65)
+                        bankLineText(l, size: 6.3 * g.fs, face: face).lineLimit(1).minimumScaleFactor(0.65)
                     }
                     if pages > 1 { t("Page \(page + 1) of \(pages)", 6).foregroundStyle(muted) }
                 }
                 .frame(width: midW, alignment: .leading)
             }
-            VStack(alignment: .trailing, spacing: 0) {
+            if !slim { VStack(alignment: .trailing, spacing: 0) {
                 if on("print_signature") {
                     t(hc("For \(companyName)"), 7, bold: true).lineLimit(1).minimumScaleFactor(0.7)
                     Spacer(minLength: 0)
                     t("Authorised Signatory", 6.5).foregroundStyle(muted)
                 }
             }
-            .frame(width: sigW, alignment: .trailing)
+            .frame(width: sigW, alignment: .trailing) }
         }
         .padding(.horizontal, 6).padding(.top, 3).padding(.bottom, 2)
         .frame(width: g.contentW, height: g.foot, alignment: .top)
