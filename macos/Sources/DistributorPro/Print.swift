@@ -541,14 +541,18 @@ private func vRule(_ w: CGFloat = ruleLine, color: Color = ink) -> some View {
         // three parts on one baseline: the outer two take equal widths, so the title stays in the centre of the row.
         // When the right side (salesman, payment, a long copy label) would not fit half the row, the title moves left
         // instead, so nothing is cut off with "…". Each half measures both sides, so it is as wide as the wider one.
-        return ViewThatFits(in: .horizontal) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                ZStack(alignment: .leading) { leftPart.fixedSize(); rightPart.fixedSize().hidden() }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                title
-                ZStack(alignment: .trailing) { leftPart.fixedSize().hidden(); rightPart.fixedSize() }
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-            }
+        // macOS 12 has no ViewThatFits: there the first arrangement is used (the same header, without the fallbacks)
+        let headerFirst = HStack(alignment: .firstTextBaseline, spacing: 8) {
+            ZStack(alignment: .leading) { leftPart.fixedSize(); rightPart.fixedSize().hidden() }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            title
+            ZStack(alignment: .trailing) { leftPart.fixedSize().hidden(); rightPart.fixedSize() }
+                .frame(maxWidth: .infinity, alignment: .trailing)
+        }
+        let header: AnyView
+        if #available(macOS 13.0, *) {
+            header = AnyView(ViewThatFits(in: .horizontal) {
+                headerFirst
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 leftPart.fixedSize()
                 Spacer(minLength: 4)
@@ -571,7 +575,11 @@ private func vRule(_ w: CGFloat = ruleLine, color: Color = ink) -> some View {
                 }
                 .layoutPriority(1)
             }
+            })
+        } else {
+            header = AnyView(headerFirst)
         }
+        return header
         .padding(.horizontal, 5)
         .frame(height: g.strip)
         .background(shade)
