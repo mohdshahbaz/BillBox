@@ -2560,13 +2560,13 @@ CREATE TABLE IF NOT EXISTS sync_alias (tbl TEXT NOT NULL, from_id INTEGER NOT NU
         return brief();
       }
       var brief = () => ({ on: !!getApp("sync_uid") && Object.keys(map()).length > 0, version: state.version, companies: state.companies, moved: state.moved, last_sync: state.lastSync, last_error: state.lastError });
-      async function turnOn(cid) {
+      async function turnOn(cid, { year = false } = {}) {
         const row = db2.companyRow(cid);
         if (!row) throw new HttpError2(404, "Company not found");
         await slot();
         const m = map();
         if (m[cid]) return status(cid);
-        const same = (await remote(cid)).books.find((b) => b.same_name && !b.on_this_device);
+        const same = year ? null : (await remote(cid)).books.find((b) => b.same_name && !b.on_this_device);
         if (same) {
           throw new HttpError2(409, `${row.name} is already in your sync account from another device. Use "Bring here" under Companies in your sync account to use that copy on this device (back up first if this copy has bills the other one does not).`);
         }
@@ -2846,6 +2846,43 @@ CREATE TABLE IF NOT EXISTS sync_alias (tbl TEXT NOT NULL, from_id INTEGER NOT NU
         state.version++;
         return 0;
       }
+      function yearsOf(cid) {
+        const row = db2.companyRow(cid);
+        if (!row) return [cid];
+        const n = String(row.name || "").trim().replace(/\s+/g, " ").toLowerCase();
+        const ids = reg.prepare("SELECT id,name FROM companies WHERE active=1 ORDER BY id").all().filter((c) => String(c.name || "").trim().replace(/\s+/g, " ").toLowerCase() === n).map((c) => c.id);
+        return ids.includes(cid) ? ids : [cid, ...ids];
+      }
+      async function turnOnYears(cid) {
+        for (const id of yearsOf(cid)) {
+          try {
+            await turnOn(id, { year: id !== cid });
+          } catch (e) {
+            if (id === cid) throw e;
+            state.lastError = e.message;
+          }
+        }
+        return status(cid);
+      }
+      async function joinYears(key) {
+        const first = await join(key);
+        const info = await rtdb("GET", `books/${key}/info`);
+        const want = String(info && info.name || "").trim().replace(/\s+/g, " ").toLowerCase();
+        const here = new Set(Object.values(map()));
+        const books = await rtdb("GET", "books", void 0, "&shallow=true") || {};
+        for (const k of Object.keys(books)) {
+          if (here.has(k)) continue;
+          const bi = await rtdb("GET", `books/${k}/info`);
+          if (!bi || bi.merged_into || String(bi.name || "").trim().replace(/\s+/g, " ").toLowerCase() !== want) continue;
+          try {
+            await join(k);
+          } catch (e) {
+            state.lastError = e.message;
+          }
+        }
+        return status(first.company_id);
+      }
+      var isOn = (cid) => Object.keys(map()).includes(String(cid));
       async function join(key) {
         if (!key) throw new HttpError2(400, "Choose the company to bring here.");
         if (Object.values(map()).includes(key)) throw new HttpError2(400, "That company is already synced on this device.");
@@ -2898,7 +2935,7 @@ CREATE TABLE IF NOT EXISTS sync_alias (tbl TEXT NOT NULL, from_id INTEGER NOT NU
         };
       }
       for (const [id, d] of db2.openHandles()) attach(id, d);
-      module.exports = { signIn, signOut, status, tick, turnOn, turnOff, remote, join, merge, deleteRemote, attach, afterReplace, CONFIG, _state: state, pushTime, pushPrefix };
+      module.exports = { signIn, signOut, status, tick, turnOn, turnOnYears, turnOff, remote, join, joinYears, isOn, yearsOf, merge, deleteRemote, attach, afterReplace, CONFIG, _state: state, pushTime, pushPrefix };
     }
   });
 
@@ -5036,10 +5073,10 @@ CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT);
       init_globals();
       var router = require_express_shim().Router();
       var db2 = require_db();
-      var { h, HttpError: HttpError2, blank } = require_misc();
+      var { h, ha, HttpError: HttpError2, blank } = require_misc();
       var Y = require_years();
       var reg = db2.registry;
-      var FIELDS = ["company_gstin", "state_code", "company_address", "company_phone", "invoice_terms"];
+      var FIELDS = ["company_gstin", "company_fssai", "state_code", "company_address", "company_phone", "invoice_terms"];
       var GSTIN = /^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/;
       var profile = (c) => db2.withCompany(c.id, () => {
         const o = { id: c.id, name: c.name };
@@ -5051,6 +5088,8 @@ CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT);
         if (creating && !blank(b.name)) throw new HttpError2(400, "Company name is required");
         if (blank(b.company_gstin) && !GSTIN.test(String(b.company_gstin).toUpperCase())) throw new HttpError2(400, "GSTIN format is not valid");
         if (blank(b.state_code) && !/^\d{2}$/.test(String(b.state_code))) throw new HttpError2(400, "State code must be 2 digits, e.g. 09");
+        const fssai = String(b.company_fssai ?? "").trim();
+        if (fssai && !/^\d{14}$/.test(fssai)) throw new HttpError2(400, "FSSAI number must be 14 digits");
       }
       router.get("/companies", h((req, res) => {
         const rows = reg.prepare("SELECT * FROM companies WHERE active=1 ORDER BY id").all();
@@ -5078,7 +5117,17 @@ CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT);
         if (blank(b.name)) Y.renameAll(c.name, b.name.trim());
         res.json({ ok: true });
       }));
-      router.post("/companies/:id/years", h((req, res) => res.status(201).json(Y.addYear(Number(req.params.id), req.body || {}))));
+      router.post("/companies/:id/years", ha(async (req, res) => {
+        const src = Number(req.params.id);
+        const made = Y.addYear(src, req.body || {});
+        if (require_sync().isOn(src) && made && made.id) {
+          try {
+            await require_sync().turnOn(made.id, { year: true });
+          } catch (e) {
+          }
+        }
+        res.status(201).json(made);
+      }));
       router.post("/companies/:id/activate", h((req, res) => {
         if (!db2.companyRow(Number(req.params.id))) throw new HttpError2(404, "Company not found");
         reg.prepare("INSERT INTO app_settings(key,value) VALUES('last_company',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(String(req.params.id));
@@ -5156,7 +5205,7 @@ CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT);
         S.signOut();
         res.json(S.status(cid(req)));
       }));
-      router.post("/sync/on", ha(async (req, res) => res.json(await S.turnOn(cid(req)))));
+      router.post("/sync/on", ha(async (req, res) => res.json(await S.turnOnYears(cid(req)))));
       router.post("/sync/off", h((req, res) => res.json(S.turnOff(cid(req)))));
       router.post("/sync/now", ha(async (req, res) => {
         await S.tick();
@@ -5165,7 +5214,7 @@ CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT);
       router.get("/sync/remote", ha(async (req, res) => res.json(await S.remote(cid(req)))));
       router.post("/sync/merge", ha(async (req, res) => res.json(await S.merge(cid(req), String((req.body || {}).key || "")))));
       router.post("/sync/delete", ha(async (req, res) => res.json(await S.deleteRemote(cid(req), String((req.body || {}).key || "")))));
-      router.post("/sync/join", ha(async (req, res) => res.json(await S.join(String((req.body || {}).key || "")))));
+      router.post("/sync/join", ha(async (req, res) => res.json(await S.joinYears(String((req.body || {}).key || "")))));
       module.exports = router;
     }
   });

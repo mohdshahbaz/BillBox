@@ -503,14 +503,15 @@ async function tick() {
 const brief = () => ({ on: !!getApp('sync_uid') && Object.keys(map()).length > 0, version: state.version, companies: state.companies, moved: state.moved, last_sync: state.lastSync, last_error: state.lastError });
 
 /** Sync this company: the first device sends all of its books, other devices then join them. */
-async function turnOn(cid) {
+async function turnOn(cid, { year = false } = {}) {
   const row = db.companyRow(cid);
   if (!row) throw new HttpError(404, 'Company not found');
   await slot();
   const m = map();
   if (m[cid]) return status(cid);
   // the account already has this company (from another device): two books of one company would never meet
-  const same = (await remote(cid)).books.find((b) => b.same_name && !b.on_this_device);
+  // (another financial year of the same company is a book of its own: the check is for the same year only)
+  const same = year ? null : (await remote(cid)).books.find((b) => b.same_name && !b.on_this_device);
   if (same) {
     throw new HttpError(409, `${row.name} is already in your sync account from another device. Use "Bring here" under Companies in your sync account `
       + 'to use that copy on this device (back up first if this copy has bills the other one does not).');
@@ -812,6 +813,42 @@ async function follow(cid, key, into) {
 }
 
 /** Bring a synced company onto this device: a new, empty company that fills itself from the other devices' changes. */
+/** The companies that are one company over its financial years: the same name, all active (the years list of a company). */
+function yearsOf(cid) {
+  const row = db.companyRow(cid);
+  if (!row) return [cid];
+  const n = String(row.name || '').trim().replace(/\s+/g, ' ').toLowerCase();
+  const ids = reg.prepare('SELECT id,name FROM companies WHERE active=1 ORDER BY id').all()
+    .filter((c) => String(c.name || '').trim().replace(/\s+/g, ' ').toLowerCase() === n).map((c) => c.id);
+  return ids.includes(cid) ? ids : [cid, ...ids];
+}
+
+/** Sync on for every financial year of the company (each year is its own book in the sync account). */
+async function turnOnYears(cid) {
+  for (const id of yearsOf(cid)) {
+    try { await turnOn(id, { year: id !== cid }); } catch (e) { if (id === cid) throw e; state.lastError = e.message; }
+  }
+  return status(cid);
+}
+
+/** Bring every financial-year book of that company to this device (the books with the same name, not merged away). */
+async function joinYears(key) {
+  const first = await join(key);
+  const info = await rtdb('GET', `books/${key}/info`);
+  const want = String((info && info.name) || '').trim().replace(/\s+/g, ' ').toLowerCase();
+  const here = new Set(Object.values(map()));
+  const books = (await rtdb('GET', 'books', undefined, '&shallow=true')) || {};
+  for (const k of Object.keys(books)) {
+    if (here.has(k)) continue;
+    const bi = await rtdb('GET', `books/${k}/info`);
+    if (!bi || bi.merged_into || String(bi.name || '').trim().replace(/\s+/g, ' ').toLowerCase() !== want) continue;
+    try { await join(k); } catch (e) { state.lastError = e.message; }
+  }
+  return status(first.company_id);
+}
+
+const isOn = (cid) => Object.keys(map()).includes(String(cid));
+
 async function join(key) {
   if (!key) throw new HttpError(400, 'Choose the company to bring here.');
   if (Object.values(map()).includes(key)) throw new HttpError(400, 'That company is already synced on this device.');
@@ -849,4 +886,4 @@ function status(cid) {
 
 for (const [id, d] of db.openHandles()) attach(id, d);
 
-module.exports = { signIn, signOut, status, tick, turnOn, turnOff, remote, join, merge, deleteRemote, attach, afterReplace, CONFIG, _state: state, pushTime, pushPrefix };
+module.exports = { signIn, signOut, status, tick, turnOn, turnOnYears, turnOff, remote, join, joinYears, isOn, yearsOf, merge, deleteRemote, attach, afterReplace, CONFIG, _state: state, pushTime, pushPrefix };

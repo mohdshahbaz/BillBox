@@ -1,6 +1,6 @@
 const router = require('express').Router();
 const db = require('../db');
-const { h, HttpError, blank } = require('../utils/misc');
+const { h, ha, HttpError, blank } = require('../utils/misc');
 const Y = require('../services/years');
 
 const reg = db.registry;
@@ -52,7 +52,13 @@ router.put('/companies/:id', h((req, res) => {
 }));
 
 // a new financial year's books for this company: body { fy: "2027-28", carry: true | false }
-router.post('/companies/:id/years', h((req, res) => res.status(201).json(Y.addYear(Number(req.params.id), req.body || {}))));
+router.post('/companies/:id/years', ha(async (req, res) => {
+  const src = Number(req.params.id);
+  const made = Y.addYear(src, req.body || {});
+  // a company that is synced: its new financial year is synced too
+  if (require('../services/sync').isOn(src) && made && made.id) { try { await require('../services/sync').turnOn(made.id, { year: true }); } catch (e) { /* shown in Settings › Sync */ } }
+  res.status(201).json(made);
+}));
 
 router.post('/companies/:id/activate', h((req, res) => {
   if (!db.companyRow(Number(req.params.id))) throw new HttpError(404, 'Company not found');
