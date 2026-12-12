@@ -272,6 +272,9 @@ enum Schema {
         try addColumn(db, "purchase_lines", "unit", "TEXT DEFAULT 'PCS'")
         try addColumn(db, "purchase_lines", "pcs_qty", "INTEGER")
         try addColumn(db, "invoice_lines", "manual_disc", "REAL NOT NULL DEFAULT 0")
+        // the item's name as it was billed: a bill still shows its items if the item is later removed from the list
+        try addColumn(db, "invoice_lines", "item_name", "TEXT")
+        try db.exec("UPDATE invoice_lines SET item_name=(SELECT name FROM items WHERE items.id=invoice_lines.item_id) WHERE item_name IS NULL")
         // v8: bills kept to print later (1 = printed since it was saved or last edited)
         try addColumn(db, "invoices", "printed", "INTEGER NOT NULL DEFAULT 0")
         // v9: e-way bill (number from the portal, its date and validity, and the transport details used for it)

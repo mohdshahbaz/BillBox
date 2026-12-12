@@ -201,13 +201,13 @@ enum Billing {
         }
 
         let insLine = db.prepare("""
-        INSERT INTO invoice_lines(invoice_id,item_id,batch_id,qty,free_qty,rate,disc_pct,disc_amt,taxable,gst_rate,cgst,sgst,igst,amount,manual_disc)
-             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        INSERT INTO invoice_lines(invoice_id,item_id,batch_id,qty,free_qty,rate,disc_pct,disc_amt,taxable,gst_rate,cgst,sgst,igst,amount,manual_disc,item_name)
+             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         """)
         let dec = db.prepare("UPDATE batches SET qty = qty - ? WHERE id = ? AND qty >= ?")
         for r in inv.rows {
             try insLine.run(id, r.v("item_id"), r.v("batch_id"), r.n("qty"), r.n("free_qty"), r.n("rate"), r.n("disc_pct"), r.n("disc_amt"), r.n("taxable"),
-                            r.n("gst_rate"), r.n("cgst"), r.n("sgst"), r.n("igst"), r.n("amount"), r.n("manual_pct"))
+                            r.n("gst_rate"), r.n("cgst"), r.n("sgst"), r.n("igst"), r.n("amount"), r.n("manual_pct"), r.str("item_name"))
             let units = r.n("qty") + r.n("free_qty")
             if try dec.run(units, r.v("batch_id"), units).changes != 1 { throw HttpError(409, "Stock changed for \(r.str("item_name")), please retry", "NO_STOCK") }
         }
@@ -272,8 +272,9 @@ enum Billing {
              FROM invoices i LEFT JOIN parties p ON p.id=i.party_id LEFT JOIN salesmen s ON s.id=i.salesman_id WHERE i.id=?
         """).get(id) else { return nil }
         let lines = try db.prepare("""
-        SELECT l.*, it.name item_name, it.hsn, it.unit, it.pcs_per_box, b.batch_no, b.exp_date, b.mfg_date, it.mrp
-             FROM invoice_lines l JOIN items it ON it.id=l.item_id JOIN batches b ON b.id=l.batch_id WHERE l.invoice_id=? ORDER BY l.id
+        SELECT l.*, COALESCE(l.item_name, it.name, '(item no longer in the list)') item_name, COALESCE(it.hsn, '') hsn, COALESCE(it.unit, '') unit,
+               COALESCE(it.pcs_per_box, 1) pcs_per_box, COALESCE(b.batch_no, '') batch_no, b.exp_date, b.mfg_date, COALESCE(it.mrp, 0) mrp
+             FROM invoice_lines l LEFT JOIN items it ON it.id=l.item_id LEFT JOIN batches b ON b.id=l.batch_id WHERE l.invoice_id=? ORDER BY l.id
         """).all(id)
         inv["lines"] = lines
         // One row per item (a bill line can be split over several batches): what the billing screen needs to reopen the bill
