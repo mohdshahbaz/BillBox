@@ -25,8 +25,18 @@ function priceFor(item, tier) {
  * Pure calculation (no writes): price tier -> schemes -> FEFO batch allocation -> GST.
  * Used by both /invoices/preview and the real save, so the screen total always matches.
  */
-function buildInvoice(input) {
+function buildInvoice(input, editId) {
   if (!Array.isArray(input.lines) || !input.lines.length) throw new HttpError(400, 'Add at least one item to the bill');
+  // Editing a saved bill (preview only; a save puts the old stock back first): its own lines count as stock still on the shelf,
+  // so an item that is sold out, or was made inactive since, still prices correctly in its own bill.
+  const restored = new Map(); // batch_id -> qty the bill being edited drew from that batch
+  const oldItems = new Set();
+  if (editId) {
+    for (const l of db.prepare('SELECT item_id, batch_id, qty, free_qty FROM invoice_lines WHERE invoice_id=?').all(editId)) {
+      restored.set(l.batch_id, (restored.get(l.batch_id) || 0) + l.qty + l.free_qty);
+      oldItems.add(l.item_id);
+    }
+  }
   const co = settings();
   const party = input.party_id ? db.prepare('SELECT * FROM parties WHERE id=?').get(input.party_id) : null;
   if (input.party_id && !party) throw new HttpError(404, 'Party not found');
@@ -41,8 +51,8 @@ function buildInvoice(input) {
   const display = [];
 
   input.lines.forEach((ln, idx) => {
-    const item = db.prepare('SELECT * FROM items WHERE id=? AND active=1').get(ln.item_id);
-    if (!item) throw new HttpError(404, `Item ${ln.item_id} not found`);
+    const item = db.prepare('SELECT * FROM items WHERE id=?').get(ln.item_id);
+    if (!item || (!item.active && !oldItems.has(item.id))) throw new HttpError(404, `Item ${ln.item_id} not found`);
     // Dual unit: the operator may enter Boxes and loose Pieces. Everything below works in pieces.
     const ppb = Math.max(1, parseInt(item.pcs_per_box, 10) || 1);
     const hasUnits = ln.boxes !== undefined || ln.pcs !== undefined;
@@ -63,12 +73,13 @@ function buildInvoice(input) {
 
     // FEFO: first-expiry-first-out, skipping expired batches
     const need = qty + sc.freeQty;
-    const batches = db.prepare('SELECT * FROM batches WHERE item_id=? AND qty>0 AND exp_date>=? ORDER BY exp_date, id').all(item.id, date);
+    const batches = db.prepare('SELECT * FROM batches WHERE item_id=? ORDER BY exp_date, id').all(item.id)
+      .filter((b) => (b.qty > 0 && b.exp_date >= date) || restored.has(b.id));
     let remaining = need;
     let paidLeft = qty;
     for (const b of batches) {
       if (remaining <= 0) break;
-      const avail = b.qty - (reserved.get(b.id) || 0);
+      const avail = b.qty + (restored.get(b.id) || 0) - (reserved.get(b.id) || 0);
       if (avail <= 0) continue;
       const take = Math.min(avail, remaining);
       reserved.set(b.id, (reserved.get(b.id) || 0) + take);

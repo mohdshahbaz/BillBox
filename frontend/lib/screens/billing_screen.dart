@@ -108,6 +108,7 @@ class BillingScreenState extends State<BillingScreen> {
         'party_id': partyId == 0 ? null : partyId,
         'salesman_id': salesmanId == 0 ? null : salesmanId,
         'date': billDate,
+        if (editingId != null) 'edit_id': editingId, // the bill being edited: its stock counts as back on the shelf
         'sale_type': saleType,
         'pay_mode': payMode,
         if (paidCtl.text.trim().isNotEmpty) 'paid_amount': double.tryParse(paidCtl.text.trim()),

@@ -39,8 +39,18 @@ enum Billing {
     }
 
     /// Pure calculation (no writes): price tier -> schemes -> FEFO batch allocation -> GST. Used by preview and save alike.
-    static func build(_ db: Database, _ input: Row) throws -> Built {
+    static func build(_ db: Database, _ input: Row, editId: Int? = nil) throws -> Built {
         guard let lines = input["lines"] as? [Any], !lines.isEmpty else { throw HttpError(400, "Add at least one item to the bill") }
+        // Editing a saved bill (preview only; a save puts the old stock back first): its own lines count as stock still on the shelf,
+        // so an item that is sold out, or was made inactive since, still prices correctly in its own bill.
+        var restored: [Int: Double] = [:]   // batch_id -> qty the bill being edited drew from that batch
+        var oldItems = Set<Int>()
+        if let eid = editId {
+            for l in try db.prepare("SELECT item_id, batch_id, qty, free_qty FROM invoice_lines WHERE invoice_id=?").all(eid) {
+                restored[l.i("batch_id"), default: 0] += l.n("qty") + l.n("free_qty")
+                oldItems.insert(l.i("item_id"))
+            }
+        }
         let co = try settings(db)
         var party: Row?
         if JS.truthy(input["party_id"]) {
@@ -58,7 +68,8 @@ enum Billing {
 
         for (idx, lnAny) in lines.enumerated() {
             let ln = (lnAny as? Row) ?? [:]
-            guard let item = try db.prepare("SELECT * FROM items WHERE id=? AND active=1").get(ln.v("item_id")) else {
+            guard let item = try db.prepare("SELECT * FROM items WHERE id=?").get(ln.v("item_id")),
+                  item.n("active") != 0 || oldItems.contains(item.i("id")) else {
                 throw HttpError(404, "Item \(JS.string(ln["item_id"])) not found")
             }
             // Dual unit: the operator may enter Boxes and loose Pieces. Everything below works in pieces.
@@ -87,14 +98,15 @@ enum Billing {
 
             // FEFO: first-expiry-first-out, skipping expired batches
             let need = qty + sc.freeQty
-            let batches = try db.prepare("SELECT * FROM batches WHERE item_id=? AND qty>0 AND exp_date>=? ORDER BY exp_date, id").all(item.v("id"), date)
+            let batches = try db.prepare("SELECT * FROM batches WHERE item_id=? ORDER BY exp_date, id").all(item.v("id"))
+                .filter { ($0.n("qty") > 0 && $0.s("exp_date") >= date) || restored[$0.i("id")] != nil }
             var remaining = need
             var paidLeft = qty
             let gst = item.n("gst_rate")
             for b in batches {
                 if remaining <= 0 { break }
                 let bid = b.i("id")
-                let avail = b.n("qty") - (reserved[bid] ?? 0)
+                let avail = b.n("qty") + (restored[bid] ?? 0) - (reserved[bid] ?? 0)
                 if avail <= 0 { continue }
                 let take = min(avail, remaining)
                 reserved[bid] = (reserved[bid] ?? 0) + take
@@ -142,7 +154,8 @@ enum Billing {
 
     /// `POST /invoices/preview`
     static func preview(_ db: Database, _ input: Row) throws -> Row {
-        let inv = try build(db, input)
+        let eid = input.n("edit_id")
+        let inv = try build(db, input, editId: eid > 0 ? Int(eid) : nil)
         return ["lines": inv.display, "subtotal": inv.subtotal, "discount": inv.discount, "taxable": inv.taxable,
                 "cgst": inv.cgst, "sgst": inv.sgst, "igst": inv.igst, "round_off": inv.roundOff, "total": inv.total,
                 "supply": inv.intra ? "INTRA" : "INTER", "tier": inv.tier]

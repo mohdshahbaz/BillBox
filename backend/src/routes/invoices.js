@@ -7,7 +7,7 @@ const { invoiceHtml } = require('../views/invoiceHtml');
 
 // Live totals while the operator is typing: same engine as save, but nothing is written.
 router.post('/invoices/preview', h((req, res) => {
-  const inv = buildInvoice(req.body);
+  const inv = buildInvoice(req.body, Number(req.body.edit_id) || null);
   res.json({
     lines: inv.display, subtotal: inv.subtotal, discount: inv.discount, taxable: inv.taxable,
     cgst: inv.cgst, sgst: inv.sgst, igst: inv.igst, round_off: inv.round_off, total: inv.total,
