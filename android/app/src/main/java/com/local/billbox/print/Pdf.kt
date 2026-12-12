@@ -596,16 +596,19 @@ fun invoicePdf(inv: J, co: J, layout: PrintLayout, into: PdfBuilder = PdfBuilder
         if (marg) MargSheet(inv, co, r, i, n2, c, g).draw(pen, 0f, oy) else InvoiceSheet(inv, co, r, i, n2, c, g).draw(pen, 0f, oy)
     }
     val labels = copyLabelsFor(co)
-    if (layout == PrintLayout.A4TwoUp && paginate(n, g).size == 1) {
-        into.page(g.w, g.h * 2) { pen ->
-            sheet(pen, 0 until n, 0, 1, labels[0])
-            sheet(pen, 0 until n, 0, 1, labels[1], g.h)
-            pen.dashed(0f, g.w, g.h + 0.5f)
+    val ranges = paginate(n, g)
+    // A4 two-up: one A4 sheet per page of the bill, the Original on top and its Duplicate below, cut in two halves afterwards
+    if (layout == PrintLayout.A4TwoUp) {
+        ranges.forEachIndexed { i, r ->
+            into.page(g.w, g.h * 2) { pen ->
+                sheet(pen, r, i, ranges.size, labels[0])
+                sheet(pen, r, i, ranges.size, labels[1], g.h)
+                pen.dashed(0f, g.w, g.h + 0.5f)
+            }
         }
         return into
     }
     val copies = if (layout == PrintLayout.Single || layout == PrintLayout.A4FullOriginal) listOf(labels[0]) else labels
-    val ranges = paginate(n, g)
     val pageH = if (topOfA4 && !layout.isFullPage) g.h * 2 else g.h
     for (c in copies) ranges.forEachIndexed { i, r -> into.page(g.w, pageH) { pen -> sheet(pen, r, i, ranges.size, c) } }
     return into
