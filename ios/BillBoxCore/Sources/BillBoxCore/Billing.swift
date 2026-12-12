@@ -99,7 +99,7 @@ enum Billing {
             // FEFO: first-expiry-first-out, skipping expired batches
             let need = qty + sc.freeQty
             let batches = try db.prepare("SELECT * FROM batches WHERE item_id=? ORDER BY exp_date, id").all(item.v("id"))
-                .filter { ($0.n("qty") > 0 && $0.s("exp_date") >= date) || restored[$0.i("id")] != nil }
+                .filter { (b: Row) -> Bool in (b.n("qty") > 0 && (b.s("exp_date") ?? "") >= date) || restored[b.i("id")] != nil }
             var remaining = need
             var paidLeft = qty
             let gst = item.n("gst_rate")
@@ -116,9 +116,9 @@ enum Billing {
                 let free = take - paid
                 paidLeft -= paid
 
-                let gross = r2(rate * paid)
-                let discAmt = r2((gross * pct) / 100)
-                let taxable = r2(gross - discAmt)
+                let gross: Double = r2(rate * paid)
+                let discAmt: Double = r2((gross * pct) / 100)
+                let taxable: Double = r2(gross - discAmt)
                 let tax = splitTax(taxable, gst, intra)
                 rows.append([
                     "line_index": idx, "item_id": item["id"]!, "item_name": item["name"]!, "hsn": item["hsn"] ?? NSNull(),
