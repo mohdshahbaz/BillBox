@@ -578,7 +578,8 @@ class InvoiceSheet(val inv: J, val co: J, val rows: IntRange, val page: Int, val
             pen.text("Receiver's Signature", rx + 4, y + g.foot - 9f * fs, recvW - 8, 8f * fs, 6.5f * fs, color = MUTED)
         }
         if (on("print_signature")) {
-            pen.text(hc("For $companyName"), x + w - sigW, top, sigW - 2, 9f * fs, 7 * fs, 700, 2, minScale = 0.7f)
+            // the company name wraps inside the signature box (two lines, as on iOS and macOS)
+            pen.para(hc("For $companyName"), x + w - sigW, top, sigW - 2, 7 * fs, 2, 700)
             pen.text("Authorised Signatory", x + w - sigW, y + g.foot - 9f * fs, sigW - 2, 8f * fs, 6.5f * fs, align = 2, color = MUTED)
         }
     }
