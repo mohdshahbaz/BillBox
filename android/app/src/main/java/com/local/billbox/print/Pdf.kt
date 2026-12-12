@@ -259,6 +259,14 @@ class Pen(val c: Canvas) {
         return l.height.toFloat()
     }
 
+    /** The height para() would take for the same text, without drawing it. */
+    fun paraHeight(s: String, w: Float, size: Float, maxLines: Int, weight: Int = 400): Float {
+        if (s.isBlank()) return 0f
+        font(size, weight, Color.BLACK)
+        return StaticLayout.Builder.obtain(s, 0, s.length, p, max(1, w.roundToInt())).setAlignment(Layout.Alignment.ALIGN_NORMAL)
+            .setMaxLines(maxLines).setEllipsize(TextUtils.TruncateAt.END).setIncludePad(false).setLineSpacing(0f, 1f).build().height.toFloat()
+    }
+
     fun hLine(x1: Float, x2: Float, y: Float, w: Float = RULE, color: Int = Color.BLACK) { line.strokeWidth = w; line.color = color; line.pathEffect = null; c.drawLine(x1, y, x2, y, line) }
     fun vLine(x: Float, y1: Float, y2: Float, w: Float = RULE, color: Int = Color.BLACK) { line.strokeWidth = w; line.color = color; line.pathEffect = null; c.drawLine(x, y1, x, y2, line) }
     fun dashed(x1: Float, x2: Float, y: Float) { line.strokeWidth = 0.5f; line.color = Color.argb(115, 0, 0, 0); line.pathEffect = DashPathEffect(floatArrayOf(4f, 3f), 0f); c.drawLine(x1, y, x2, y, line); line.pathEffect = null }
@@ -521,7 +529,7 @@ class InvoiceSheet(val inv: J, val co: J, val rows: IntRange, val page: Int, val
     private fun footer(pen: Pen, x: Float, y: Float, w: Float) {
         val top = y + 3
         val bankL = if (bankTab) emptyList() else bankLines(co)
-        val sigW = if (bankL.isEmpty()) w / 3 else 130 * g.cw
+        val sigW = if (co.str("print_signature") == "0") 0f else if (bankL.isEmpty()) w / 3 else 130 * g.cw   // no signatory: no column for it
         val leftW = if (bankL.isEmpty()) w / 3 * 1.3f else (w - sigW) * 0.42f
         val pay = co.str("print_bank")
         var ty = top
@@ -551,13 +559,37 @@ class InvoiceSheet(val inv: J, val co: J, val rows: IntRange, val page: Int, val
     }
 }
 
+/** Footer height the BillBox design needs with the authorised signatory off: its terms, payment line, note, bank lines and page line. */
+fun footNeedClassic(co: J, fs: Float, w: Float): Float {
+    val measure = Pen(android.graphics.Canvas(android.graphics.Bitmap.createBitmap(1, 1, android.graphics.Bitmap.Config.ARGB_8888)))
+    measure.serif = printSerif(co)
+    val bank = bankLines(co)
+    val pay = co.str("print_bank").isNotEmpty()
+    val note = co.str("print_note").isNotEmpty()
+    val terms = co.str("print_terms") != "0" && co.str("invoice_terms").isNotEmpty()
+    val leftW = if (bank.isEmpty()) w / 3 * 1.3f else w * 0.42f
+    var left = 0f
+    if (terms) left += 7f * fs + measure.paraHeight(co.str("invoice_terms"), leftW, 6.5f * fs, if (pay) 1 else 2)
+    if (pay) left += 8f * fs
+    val right: Float
+    if (bank.isEmpty()) right = (if (note) 9f * fs else 0f) + 8f * fs   // the "Page x of y" line counted, as a bill may run to two pages
+    else {
+        right = bank.size * 7.4f * fs + 7f * fs
+        if (note) left += 8f * fs
+    }
+    return 3f + maxOf(left, right) + 1f
+}
+
 /** A bill as PDF in the chosen layout (A4 two-up falls back to half sheets when the bill is longer than one page). */
 /** [topOfA4]: for printing, a half-sheet copy goes at the TOP of its own A4 page (lower half blank): original on one page, duplicate on the next. */
 fun invoicePdf(inv: J, co: J, layout: PrintLayout, into: PdfBuilder = PdfBuilder(), topOfA4: Boolean = false): PdfBuilder {
     val n = inv.list("lines").size
     val base = (if (layout.isFullPage) Spec.full else Spec.half).scaled(printScale(co))
     val marg = printStyle(co) != "classic"   // Marg, Busy and Bizom are drawn by MargSheet
-    val g = if (marg) margSpec(base, inv, co) else base.copy(m = if (layout.isFullPage) 3f else 2.5f).withBank(co, inv)
+    val g0 = if (marg) margSpec(base, inv, co) else base.copy(m = if (layout.isFullPage) 3f else 2.5f).withBank(co, inv)
+    // with the authorised signatory off, the footer takes only the height its own text needs; the rest of the sheet goes to item rows
+    val g = if (co.str("print_signature") != "0") g0
+        else g0.copy(foot = if (marg) footNeedMarg(co, g0.fs, g0.w - 2 * g0.m, g0.cw) else footNeedClassic(co, g0.fs, g0.w - 2 * g0.m))
     // one copy of one page, in the company's bill design (Settings › Printing › Bill design)
     fun sheet(pen: Pen, r: IntRange, i: Int, n2: Int, label: String, oy: Float = 0f) {
         val c = if (co.str("print_copy_label") == "0") "" else label   // Settings › Printing › ORIGINAL / DUPLICATE on each copy

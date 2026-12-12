@@ -96,6 +96,26 @@ fun margSpec(base: Spec, inv: J, co: J): Spec {
     val (strip, seller) = when (printStyle(co)) { "busy" -> 14f to 82f; "bizom" -> 34f to 44f; else -> 26f to 52f }
     return base.copy(tableHead = 15 * f, foot = 36 * f, totals = totals, strip = strip * f, sellerBand = seller * f, buyerBand = 0f, headNext = 18 * f)
 }
+/** Footer height the Marg-style designs need with the authorised signatory off: terms, bank lines, payment line, note, and the
+ *  receiver box beside them when it is printed. */
+fun footNeedMarg(co: J, fs: Float, w: Float, cw: Float): Float {
+    val measure = Pen(android.graphics.Canvas(android.graphics.Bitmap.createBitmap(1, 1, android.graphics.Bitmap.Config.ARGB_8888)))
+    measure.serif = printSerif(co)
+    val recW = if (co.str("print_marg_receiver") != "0") 140 * cw else 0f
+    val tw = w - recW
+    val bank = if (compactPrint(co)) bankLines(co) else emptyList()
+    var stack = 0f
+    if (co.str("print_terms") != "0" && co.str("invoice_terms").isNotEmpty()) {
+        val ts = if (bank.isEmpty()) 8f else 7f
+        stack += (ts + 2) * fs + measure.paraHeight(co.str("invoice_terms"), tw - 12, 6.5f * fs, if (bank.isEmpty()) 3 else 1)
+    }
+    stack += bank.size * 7.2f * fs
+    if (co.str("print_bank").isNotEmpty()) stack += 8f * fs
+    if (co.str("print_note").isNotEmpty()) stack += 8f * fs
+    val right = if (recW > 0) 19f * fs else 0f   // the receiver's title and the line for the signature and stamp
+    return 3f + maxOf(stack, right) + 1f
+}
+
 fun expText(d: String): String { val p = d.split('-'); return if (p.size >= 2 && p[0].length == 4) "${p[1]}/${p[0].takeLast(2)}" else "" }
 fun addDays(d: String, n: Int): String = try { java.time.LocalDate.parse(d).plusDays(n.toLong()).toString() } catch (_: Exception) { d }
 
