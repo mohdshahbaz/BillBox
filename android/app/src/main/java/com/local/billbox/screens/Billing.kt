@@ -160,6 +160,7 @@ class BillingState(app: AppState) {
                 m
             })
         if (partyId != 0) d["party_id"] = partyId
+        editingId?.let { d["edit_id"] = it }   // the bill being edited: its stock counts as back on the shelf
         if (salesmanId != 0) d["salesman_id"] = salesmanId
         paid.trim().toDoubleOrNull()?.let { d["paid_amount"] = it }
         if (override) d["override_credit"] = true

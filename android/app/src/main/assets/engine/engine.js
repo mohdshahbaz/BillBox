@@ -4004,7 +4004,7 @@ CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT);
         if (tier === "MRP") return item.mrp / (1 + item.gst_rate / 100);
         return item.retail_price;
       }
-      function buildInvoice(input) {
+      function buildInvoice(input, editId) {
         if (!Array.isArray(input.lines) || !input.lines.length) throw new HttpError2(400, "Add at least one item to the bill");
         const co = settings2();
         const party = input.party_id ? db2.prepare("SELECT * FROM parties WHERE id=?").get(input.party_id) : null;
@@ -4014,11 +4014,19 @@ CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT);
         const date = input.date || today();
         if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new HttpError2(400, "Bill date must be YYYY-MM-DD");
         const reserved = /* @__PURE__ */ new Map();
+        const restored = /* @__PURE__ */ new Map();
+        const oldItems = /* @__PURE__ */ new Set();
+        if (editId) {
+          for (const l of db2.prepare("SELECT item_id, batch_id, qty, free_qty FROM invoice_lines WHERE invoice_id=?").all(editId)) {
+            restored.set(l.batch_id, (restored.get(l.batch_id) || 0) + l.qty + l.free_qty);
+            oldItems.add(l.item_id);
+          }
+        }
         const rows = [];
         const display = [];
         input.lines.forEach((ln, idx) => {
-          const item = db2.prepare("SELECT * FROM items WHERE id=? AND active=1").get(ln.item_id);
-          if (!item) throw new HttpError2(404, `Item ${ln.item_id} not found`);
+          const item = db2.prepare("SELECT * FROM items WHERE id=?").get(ln.item_id);
+          if (!item || !item.active && !oldItems.has(item.id)) throw new HttpError2(404, `Item ${ln.item_id} not found`);
           const ppb = Math.max(1, parseInt(item.pcs_per_box, 10) || 1);
           const hasUnits = ln.boxes !== void 0 || ln.pcs !== void 0;
           const qty = hasUnits ? Math.max(0, parseInt(ln.boxes, 10) || 0) * ppb + Math.max(0, parseInt(ln.pcs, 10) || 0) : parseInt(ln.qty, 10);
@@ -4032,12 +4040,12 @@ CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT);
           const sc = applySchemes(qty, schemes);
           const pct = Math.min(100, manualPct + sc.discPct);
           const need = qty + sc.freeQty;
-          const batches = db2.prepare("SELECT * FROM batches WHERE item_id=? AND qty>0 AND exp_date>=? ORDER BY exp_date, id").all(item.id, date);
+          const batches = db2.prepare("SELECT * FROM batches WHERE item_id=? ORDER BY exp_date, id").all(item.id).filter((b) => b.qty > 0 && b.exp_date >= date || restored.has(b.id));
           let remaining = need;
           let paidLeft = qty;
           for (const b of batches) {
             if (remaining <= 0) break;
-            const avail = b.qty - (reserved.get(b.id) || 0);
+            const avail = b.qty + (restored.get(b.id) || 0) - (reserved.get(b.id) || 0);
             if (avail <= 0) continue;
             const take = Math.min(avail, remaining);
             reserved.set(b.id, (reserved.get(b.id) || 0) + take);
@@ -7519,7 +7527,7 @@ ${intra ? `<tr><td>CGST</td><td class="r">${money(inv.cgst)}</td></tr><tr><td>SG
       var { buildInvoice, createInvoice, updateInvoice, deleteInvoice, getInvoice, settings: settings2 } = require_billing();
       var { invoiceHtml } = require_invoiceHtml();
       router.post("/invoices/preview", h((req, res) => {
-        const inv = buildInvoice(req.body);
+        const inv = buildInvoice(req.body, Number(req.body.edit_id) || null);
         res.json({
           lines: inv.display,
           subtotal: inv.subtotal,
