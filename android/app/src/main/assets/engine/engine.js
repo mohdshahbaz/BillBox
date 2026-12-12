@@ -4221,8 +4221,9 @@ CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT);
         ).get(id);
         if (!inv) return null;
         inv.lines = db2.prepare(
-          `SELECT l.*, it.name item_name, it.hsn, it.unit, it.pcs_per_box, b.batch_no, b.exp_date, b.mfg_date, it.mrp
-     FROM invoice_lines l JOIN items it ON it.id=l.item_id JOIN batches b ON b.id=l.batch_id WHERE l.invoice_id=? ORDER BY l.id`
+          `SELECT l.*, COALESCE(it.name, '(item no longer in the list)') item_name, COALESCE(it.hsn, '') hsn, COALESCE(it.unit, '') unit,
+            COALESCE(it.pcs_per_box, 1) pcs_per_box, COALESCE(b.batch_no, '') batch_no, b.exp_date, b.mfg_date, COALESCE(it.mrp, 0) mrp
+     FROM invoice_lines l LEFT JOIN items it ON it.id=l.item_id LEFT JOIN batches b ON b.id=l.batch_id WHERE l.invoice_id=? ORDER BY l.id`
         ).all(id);
         const grouped = /* @__PURE__ */ new Map();
         for (const l of inv.lines) {

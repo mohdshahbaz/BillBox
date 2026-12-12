@@ -227,8 +227,10 @@ function getInvoice(id) {
   ).get(id);
   if (!inv) return null;
   inv.lines = db.prepare(
-    `SELECT l.*, it.name item_name, it.hsn, it.unit, it.pcs_per_box, b.batch_no, b.exp_date, b.mfg_date, it.mrp
-     FROM invoice_lines l JOIN items it ON it.id=l.item_id JOIN batches b ON b.id=l.batch_id WHERE l.invoice_id=? ORDER BY l.id`
+    // left joins: a line is never dropped from a saved bill (and so from its print) because its item or batch row is gone
+    `SELECT l.*, COALESCE(it.name, '(item no longer in the list)') item_name, COALESCE(it.hsn, '') hsn, COALESCE(it.unit, '') unit,
+            COALESCE(it.pcs_per_box, 1) pcs_per_box, COALESCE(b.batch_no, '') batch_no, b.exp_date, b.mfg_date, COALESCE(it.mrp, 0) mrp
+     FROM invoice_lines l LEFT JOIN items it ON it.id=l.item_id LEFT JOIN batches b ON b.id=l.batch_id WHERE l.invoice_id=? ORDER BY l.id`
   ).all(id);
   // Extras used by the print engine
   // One row per item (a bill line can be split over several batches): what the billing screen needs to reopen the bill
