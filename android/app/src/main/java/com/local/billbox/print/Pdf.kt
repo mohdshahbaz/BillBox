@@ -284,7 +284,7 @@ class PdfBuilder {
 /** One copy of a bill (or debit note) on one page, inside one ruled frame, at (ox, oy). */
 class InvoiceSheet(val inv: J, val co: J, val rows: IntRange, val page: Int, val pages: Int, val copy: String, val g: Spec) {
     /** The bank details sit in the totals band, left of the totals, on the last page when they fit there. */
-    private val bankTab = page == pages - 1 && bankTabFits(co, inv, g)
+    private val bankTab = page == pages - 1   // words, bank, receiver and signature: one box in the totals band (as macOS/iOS)
     private val first = page == 0
     private val last = page == pages - 1
     private val docTitle = inv.str("doc_title").ifEmpty { co.str("print_title").ifEmpty { "TAX INVOICE" }.uppercase() }
@@ -495,31 +495,11 @@ class InvoiceSheet(val inv: J, val co: J, val rows: IntRange, val page: Int, val
             ly = maxOf(ly + 1, by) + 9f * fs
         }
         val leftW = w - rightW - 12
-        val wy = maxOf(ly + 2, wordsTop)
-        if (on("print_words")) {
-            // with the bank details beside it, the words take what the bank block leaves (Settings › Printing › Bank details size)
-            val ww = if (bankTab) leftW * 0.27f else leftW
-            pen.text("Amount in words", lx, wy, ww, 8f * fs, 6 * fs, 700, color = MUTED)
-            // a narrower column: the words shrink (down to 65%) to stay on two lines instead of being cut off
-            val wt = pen.width(inv.str("amount_words"), 7.5f * fs, 600)
-            val wsz = if (wt > ww * 1.85f) maxOf(7.5f * fs * 0.65f, 7.5f * fs * ww * 1.85f / wt) else 7.5f * fs
-            pen.para(inv.str("amount_words"), lx, wy + 8f * fs, ww, wsz, if (bankTab) 3 else 2, 600)
-        }
-        if (bankTab) {
-            // the bank details beside "Amount in words", using the free height of the band too: one column when all rows fit, else
-            // two; labels, a tab, then the values, lined up, behind a fine divider
-            val rows = bankTabRows(co); val per = bankTabPer(co, inv, g); val cols = (rows.size + per - 1) / per
-            val bs = bankSize(co); val sc = bs.first; val lh = 7.6f * fs * sc
-            val sw = leftW * 0.26f   // the signature boxes sit in the column right of the bank details
-            val bx = lx + leftW * 0.27f + 8f; val cwid = (leftW - leftW * 0.27f - sw - 24f) / cols; val labW = 36f * g.cw * sc
-            val top = maxOf(ly + 2, minOf(wy, y + g.totals - 4 - per * lh))
-            // the grey divider between "Amount in words" and the bank details, beside the bank rows down to 4 pt above the band's line
-            pen.vLine(bx - 6f, top, y + g.totals - 4, 0.7f, MUTED)
-            rows.forEachIndexed { i, (k, v) ->
-                val c = i / per; val cx = bx + c * cwid; val ry = top + (i % per) * lh
-                pen.text("$k:", cx, ry, labW, lh, 6.5f * fs * sc, 700, minScale = 0.8f)
-                pen.text(v, cx + labW + 3f, ry, cwid - labW - 9f, lh, 7.5f * fs * sc, 600, minScale = 0.8f)
-            }
+        if (bankTab) band(pen, lx, maxOf(ly + 2, y + 4), leftW, y + g.totals - 4)
+        else if (on("print_words")) {
+            val wy = maxOf(ly + 2, wordsTop)
+            pen.text("Amount in words", lx, wy, leftW, 8f * fs, 6 * fs, 700, color = MUTED)
+            pen.para(inv.str("amount_words"), lx, wy + 8f * fs, leftW, 7.5f * fs, 2, 600)
         }
         val rx = x + w - rightW
         var ry = y + 4
@@ -541,22 +521,62 @@ class InvoiceSheet(val inv: J, val co: J, val rows: IntRange, val page: Int, val
         pen.shade(RectF(rx, gy, x + w, y + g.totals))
         pen.text(if (inv.str("doc_title") == "DEBIT NOTE") "NOTE TOTAL" else "GRAND TOTAL", rx + 6, gy, rightW / 2, gh, 8.5f * fs, 700)
         pen.text("₹ " + Fmt.amount(inv.num("total")), rx + rightW / 2, gy, rightW / 2 - 6, gh, 11 * fs, 700, 2)
-        if (bankTab) {
-            // the receiver's signature box and the company's signature, right of the bank details (as on the macOS and iOS bill)
-            val sw = leftW * 0.26f
-            val sx = lx + leftW - sw
-            val boxBottom = y + g.totals * 0.46f
-            if (compactPrint(co) && on("print_receiver")) {
-                pen.box(RectF(sx, y + 4, sx + sw, boxBottom), FRAME)
-                pen.text("Receiver's Signature", sx + 4, boxBottom - 10f * fs, sw - 8, 8f * fs, 6.5f * fs, color = MUTED)
-            }
-            if (on("print_signature")) {
-                pen.para(hc("For $companyName"), sx, boxBottom + 4f, sw, 7 * fs, 2, 700)
-                pen.text("Authorised Signatory", sx, y + g.totals - 4 - 8f * fs, sw, 8f * fs, 6.5f * fs, color = MUTED)
-            }
-        }
         // the line between "Amount in words" and the totals, down beside GRAND TOTAL: drawn last so the shading can't cover it
         pen.vLine(rx, y, y + g.totals, FRAME)
+    }
+
+    /**
+     * The left of the totals band on the last page, one box in four columns as on the macOS and iOS bill:
+     * Amount in words | bank details | Receiver's Signature | For <company> … Authorised Signatory.
+     * Everything shrinks to fit the band's height; nothing moves to the footer.
+     */
+    private fun band(pen: Pen, x0: Float, top: Float, w: Float, bottom: Float) {
+        val h = bottom - top
+        if (h < 12f) return
+        val gap = 8f
+        val rows = bankTabRows(co)
+        val recv = compactPrint(co) && on("print_receiver")
+        val sig = on("print_signature")
+        val words = on("print_words")
+        val wordsW = if (words) w * 0.25f else 0f
+        val recvW = if (recv) w * 0.19f else 0f
+        val sigW = if (sig) w * 0.21f else 0f
+        val bankW = if (rows.isEmpty()) 0f else w - wordsW - recvW - sigW - gap * 3
+        var cx = x0
+        val divider = { at: Float -> pen.vLine(at - gap / 2, top, bottom, 0.7f, MUTED) }
+        if (words) {
+            pen.text("Amount in words", cx, top, wordsW, 8f * fs, 6 * fs, 700, color = MUTED)
+            val text = inv.str("amount_words")
+            val lines = maxOf(1, ((h - 8f * fs) / (8.4f * fs)).toInt())
+            // the size at which the words fill at most ~85% of the lines (word breaks need the rest)
+            var size = 7.5f * fs
+            while (size > 4.5f * fs && pen.width(text, size, 600) > wordsW * lines * 0.85f) size -= 0.25f * fs
+            pen.para(text, cx, top + 8f * fs, wordsW, size, lines, 600)
+            cx += wordsW + gap
+        }
+        if (bankW > 0f) {
+            if (cx > x0) divider(cx)
+            val sc = bankSize(co).first
+            val lh = minOf(7.6f * fs * sc, h / rows.size)
+            val k = lh / (7.6f * fs)
+            val labW = 36f * g.cw * k
+            rows.forEachIndexed { i, (lab, v) ->
+                val ry = top + i * lh
+                pen.text("$lab:", cx, ry, labW, lh, 6.5f * fs * k, 700, minScale = 0.7f)
+                pen.text(v, cx + labW + 3f, ry, bankW - labW - 3f, lh, 7.5f * fs * k, 600, minScale = 0.6f)
+            }
+            cx += bankW + gap
+        }
+        if (recv) {
+            if (cx > x0) divider(cx)
+            pen.text("Receiver's Signature", cx, bottom - 8f * fs, recvW, 8f * fs, 6.5f * fs, align = 1, color = MUTED, minScale = 0.6f)
+            cx += recvW + gap
+        }
+        if (sig) {
+            if (cx > x0) divider(cx)
+            pen.para(hc("For $companyName"), cx, top, sigW, 7 * fs, 2, 700)
+            pen.text("Authorised Signatory", cx, bottom - 8f * fs, sigW, 8f * fs, 6.5f * fs, align = 2, color = MUTED, minScale = 0.6f)
+        }
     }
 
     private fun footer(pen: Pen, x: Float, y: Float, w: Float) {
