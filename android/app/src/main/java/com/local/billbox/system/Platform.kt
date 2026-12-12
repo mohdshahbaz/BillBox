@@ -227,59 +227,71 @@ object Platform {
         try { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } catch (_: Exception) {}
     }
 
-    /**
-     * A landscape bill (half sheet) turned a quarter onto portrait pages, for printing: many printers print a landscape
-     * page upright on A5 paper and cut off the right half of the bill. Drawn at 300 dpi, so the print stays sharp.
-     */
-    private fun portraitForPrint(pdf: File): File {
+    /** True when the PDF's first page is landscape: a half-sheet (A5) bill. */
+    private fun isLandscapeBill(pdf: File): Boolean {
         val fd = ParcelFileDescriptor.open(pdf, ParcelFileDescriptor.MODE_READ_ONLY)
         val r = android.graphics.pdf.PdfRenderer(fd)
         try {
-            if (r.pageCount == 0) return pdf
+            if (r.pageCount == 0) return false
             val first = r.openPage(0); val landscape = first.width > first.height; first.close()
-            if (!landscape) return pdf
+            return landscape
+        } finally { r.close(); fd.close() }
+    }
+
+    /**
+     * Places each landscape bill (half sheet) on a page of the paper the user chose in the print screen, at its real size where
+     * it fits, otherwise scaled down to fit the width or height, and at the top of the page, centred across it. So an A5 choice
+     * prints the bill across the A5 sheet instead of an A4 page shrunk onto it. Drawn at 300 dpi, so the print stays sharp.
+     */
+    private fun fitForPaper(pdf: File, pageW: Int, pageH: Int): File {
+        val fd = ParcelFileDescriptor.open(pdf, ParcelFileDescriptor.MODE_READ_ONLY)
+        val r = android.graphics.pdf.PdfRenderer(fd)
+        try {
             val out = android.graphics.pdf.PdfDocument()
             for (i in 0 until r.pageCount) {
                 val pg = r.openPage(i)
-                val w = pg.width; val h = pg.height                      // points
+                val w = pg.width.toFloat(); val h = pg.height.toFloat()   // points
                 val k = 300f / 72f
                 val bmp = Bitmap.createBitmap((w * k).toInt(), (h * k).toInt(), Bitmap.Config.ARGB_8888)
                 bmp.eraseColor(android.graphics.Color.WHITE)
                 pg.render(bmp, null, null, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
                 pg.close()
-                // upright at the top of a portrait A4 page: the A5 sheet is fed sideways (long edge first, as on an HP LaserJet 1020)
-                // and catches the top of the page; a bill turned onto portrait A5 came out enlarged and cut off
-                val aw = 595; val ah = 842
-                val op = out.startPage(android.graphics.pdf.PdfDocument.PageInfo.Builder(aw, ah, i + 1).create())
-                val c = op.canvas
-                val left = (aw - w) / 2f
-                c.drawBitmap(bmp, android.graphics.Rect(0, 0, bmp.width, bmp.height), android.graphics.RectF(left, 0f, left + w, h.toFloat()), android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG))
+                val scale = minOf(1f, pageW / w, pageH / h)
+                val dw = w * scale; val dh = h * scale
+                val left = (pageW - dw) / 2f
+                val op = out.startPage(android.graphics.pdf.PdfDocument.PageInfo.Builder(pageW, pageH, i + 1).create())
+                op.canvas.drawBitmap(bmp, android.graphics.Rect(0, 0, bmp.width, bmp.height), android.graphics.RectF(left, 0f, left + dw, dh), android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG))
                 out.finishPage(op)
                 bmp.recycle()
             }
-            val f = File(pdf.parentFile, "print-" + pdf.name)
+            val f = File(pdf.parentFile, "print-${pageW}x${pageH}-" + pdf.name)
             FileOutputStream(f).use { out.writeTo(it) }
             out.close()
             return f
-        } catch (_: Exception) {
-            return pdf
         } finally { r.close(); fd.close() }
     }
 
-    /** Sends a ready PDF to Android's print service (any printer, or Save as PDF). */
+    /** Sends a ready PDF to Android's print service (any printer, or Save as PDF). A half-sheet bill is offered on A5 landscape,
+     *  the sheet it is printed on; whichever paper is chosen in the print screen, the bill is fitted to that page. */
     fun print(source: File, jobName: String) {
-        val pdf = portraitForPrint(source)
         val pm = context.getSystemService(Context.PRINT_SERVICE) as PrintManager
-        // portrait A4 always: half sheets sit upright at the top of the page, where the sideways-fed A5 sheet catches them
-        val attrs = PrintAttributes.Builder().setMediaSize(PrintAttributes.MediaSize.ISO_A4).build()
+        val half = try { isLandscapeBill(source) } catch (_: Exception) { false }
+        val media = if (half) PrintAttributes.MediaSize.ISO_A5.asLandscape() else PrintAttributes.MediaSize.ISO_A4
+        val attrs = PrintAttributes.Builder().setMediaSize(media).build()
+        var ready = source
         pm.print(jobName, object : PrintDocumentAdapter() {
             override fun onLayout(old: PrintAttributes?, new: PrintAttributes?, cancel: CancellationSignal?, cb: LayoutResultCallback, extras: android.os.Bundle?) {
                 if (cancel?.isCanceled == true) { cb.onLayoutCancelled(); return }
-                cb.onLayoutFinished(PrintDocumentInfo.Builder(pdf.name).setContentType(PrintDocumentInfo.CONTENT_TYPE_DOCUMENT).build(), true)
+                if (half) {
+                    val chosen = (new ?: attrs).mediaSize ?: media
+                    val pw = Math.round(chosen.widthMils / 1000f * 72f); val ph = Math.round(chosen.heightMils / 1000f * 72f)   // points
+                    ready = try { fitForPaper(source, pw, ph) } catch (_: Exception) { source }
+                }
+                cb.onLayoutFinished(PrintDocumentInfo.Builder(source.name).setContentType(PrintDocumentInfo.CONTENT_TYPE_DOCUMENT).build(), true)
             }
             override fun onWrite(pages: Array<out PageRange>?, dest: ParcelFileDescriptor, cancel: CancellationSignal?, cb: WriteResultCallback) {
                 try {
-                    FileInputStream(pdf).use { i -> FileOutputStream(dest.fileDescriptor).use { o -> i.copyTo(o) } }
+                    FileInputStream(ready).use { i -> FileOutputStream(dest.fileDescriptor).use { o -> i.copyTo(o) } }
                     cb.onWriteFinished(arrayOf(PageRange.ALL_PAGES))
                 } catch (e: Exception) { cb.onWriteFailed(e.message) }
             }
