@@ -923,6 +923,8 @@ CREATE INDEX IF NOT EXISTS idx_items_name ON items(name);
         addColumn(db2, "purchase_lines", "unit", "TEXT DEFAULT 'PCS'");
         addColumn(db2, "purchase_lines", "pcs_qty", "INTEGER");
         addColumn(db2, "invoice_lines", "manual_disc", "REAL NOT NULL DEFAULT 0");
+        addColumn(db2, "invoice_lines", "item_name", "TEXT");
+        db2.exec("UPDATE invoice_lines SET item_name=(SELECT name FROM items WHERE items.id=invoice_lines.item_id) WHERE item_name IS NULL");
         addColumn(db2, "invoices", "printed", "INTEGER NOT NULL DEFAULT 0");
         for (const c of ["ewb_no", "ewb_date", "ewb_valid", "ewb_transport"]) addColumn(db2, "invoices", c, "TEXT");
         db2.exec(V7);
@@ -4168,12 +4170,12 @@ CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT);
           ).run(...vals, invoice_no).lastInsertRowid);
         }
         const insLine = db2.prepare(
-          `INSERT INTO invoice_lines(invoice_id,item_id,batch_id,qty,free_qty,rate,disc_pct,disc_amt,taxable,gst_rate,cgst,sgst,igst,amount,manual_disc)
-     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+          `INSERT INTO invoice_lines(invoice_id,item_id,batch_id,qty,free_qty,rate,disc_pct,disc_amt,taxable,gst_rate,cgst,sgst,igst,amount,manual_disc,item_name)
+     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
         );
         const dec = db2.prepare("UPDATE batches SET qty = qty - ? WHERE id = ? AND qty >= ?");
         for (const r of inv.rows) {
-          insLine.run(id, r.item_id, r.batch_id, r.qty, r.free_qty, r.rate, r.disc_pct, r.disc_amt, r.taxable, r.gst_rate, r.cgst, r.sgst, r.igst, r.amount, r.manual_pct);
+          insLine.run(id, r.item_id, r.batch_id, r.qty, r.free_qty, r.rate, r.disc_pct, r.disc_amt, r.taxable, r.gst_rate, r.cgst, r.sgst, r.igst, r.amount, r.manual_pct, r.item_name);
           const units = r.qty + r.free_qty;
           if (dec.run(units, r.batch_id, units).changes !== 1) throw new HttpError2(409, `Stock changed for ${r.item_name}, please retry`, "NO_STOCK");
         }
@@ -4221,7 +4223,7 @@ CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT);
         ).get(id);
         if (!inv) return null;
         inv.lines = db2.prepare(
-          `SELECT l.*, COALESCE(it.name, '(item no longer in the list)') item_name, COALESCE(it.hsn, '') hsn, COALESCE(it.unit, '') unit,
+          `SELECT l.*, COALESCE(l.item_name, it.name, '(item no longer in the list)') item_name, COALESCE(it.hsn, '') hsn, COALESCE(it.unit, '') unit,
             COALESCE(it.pcs_per_box, 1) pcs_per_box, COALESCE(b.batch_no, '') batch_no, b.exp_date, b.mfg_date, COALESCE(it.mrp, 0) mrp
      FROM invoice_lines l LEFT JOIN items it ON it.id=l.item_id LEFT JOIN batches b ON b.id=l.batch_id WHERE l.invoice_id=? ORDER BY l.id`
         ).all(id);

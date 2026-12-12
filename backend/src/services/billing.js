@@ -162,12 +162,12 @@ function writeInvoice(input, existing) {
   }
 
   const insLine = db.prepare(
-    `INSERT INTO invoice_lines(invoice_id,item_id,batch_id,qty,free_qty,rate,disc_pct,disc_amt,taxable,gst_rate,cgst,sgst,igst,amount,manual_disc)
-     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+    `INSERT INTO invoice_lines(invoice_id,item_id,batch_id,qty,free_qty,rate,disc_pct,disc_amt,taxable,gst_rate,cgst,sgst,igst,amount,manual_disc,item_name)
+     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
   );
   const dec = db.prepare('UPDATE batches SET qty = qty - ? WHERE id = ? AND qty >= ?');
   for (const r of inv.rows) {
-    insLine.run(id, r.item_id, r.batch_id, r.qty, r.free_qty, r.rate, r.disc_pct, r.disc_amt, r.taxable, r.gst_rate, r.cgst, r.sgst, r.igst, r.amount, r.manual_pct);
+    insLine.run(id, r.item_id, r.batch_id, r.qty, r.free_qty, r.rate, r.disc_pct, r.disc_amt, r.taxable, r.gst_rate, r.cgst, r.sgst, r.igst, r.amount, r.manual_pct, r.item_name);
     const units = r.qty + r.free_qty;
     if (dec.run(units, r.batch_id, units).changes !== 1) throw new HttpError(409, `Stock changed for ${r.item_name}, please retry`, 'NO_STOCK');
   }
@@ -228,7 +228,7 @@ function getInvoice(id) {
   if (!inv) return null;
   inv.lines = db.prepare(
     // left joins: a line is never dropped from a saved bill (and so from its print) because its item or batch row is gone
-    `SELECT l.*, COALESCE(it.name, '(item no longer in the list)') item_name, COALESCE(it.hsn, '') hsn, COALESCE(it.unit, '') unit,
+    `SELECT l.*, COALESCE(l.item_name, it.name, '(item no longer in the list)') item_name, COALESCE(it.hsn, '') hsn, COALESCE(it.unit, '') unit,
             COALESCE(it.pcs_per_box, 1) pcs_per_box, COALESCE(b.batch_no, '') batch_no, b.exp_date, b.mfg_date, COALESCE(it.mrp, 0) mrp
      FROM invoice_lines l LEFT JOIN items it ON it.id=l.item_id LEFT JOIN batches b ON b.id=l.batch_id WHERE l.invoice_id=? ORDER BY l.id`
   ).all(id);
