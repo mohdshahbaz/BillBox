@@ -498,19 +498,20 @@ class InvoiceSheet(val inv: J, val co: J, val rows: IntRange, val page: Int, val
         val wy = maxOf(ly + 2, wordsTop)
         if (on("print_words")) {
             // with the bank details beside it, the words take what the bank block leaves (Settings › Printing › Bank details size)
-            val ww = if (bankTab) leftW * (1f - bankSize(co).second - 0.02f) else leftW
+            val ww = if (bankTab) leftW * 0.27f else leftW
             pen.text("Amount in words", lx, wy, ww, 8f * fs, 6 * fs, 700, color = MUTED)
             // a narrower column: the words shrink (down to 65%) to stay on two lines instead of being cut off
             val wt = pen.width(inv.str("amount_words"), 7.5f * fs, 600)
             val wsz = if (wt > ww * 1.85f) maxOf(7.5f * fs * 0.65f, 7.5f * fs * ww * 1.85f / wt) else 7.5f * fs
-            pen.para(inv.str("amount_words"), lx, wy + 8f * fs, ww, wsz, 2, 600)
+            pen.para(inv.str("amount_words"), lx, wy + 8f * fs, ww, wsz, if (bankTab) 3 else 2, 600)
         }
         if (bankTab) {
             // the bank details beside "Amount in words", using the free height of the band too: one column when all rows fit, else
             // two; labels, a tab, then the values, lined up, behind a fine divider
             val rows = bankTabRows(co); val per = bankTabPer(co, inv, g); val cols = (rows.size + per - 1) / per
             val bs = bankSize(co); val sc = bs.first; val lh = 7.6f * fs * sc
-            val bx = lx + leftW * (1f - bs.second); val cwid = leftW * bs.second / cols; val labW = 36f * g.cw * sc
+            val sw = leftW * 0.26f   // the signature boxes sit in the column right of the bank details
+            val bx = lx + leftW * 0.27f + 8f; val cwid = (leftW - leftW * 0.27f - sw - 24f) / cols; val labW = 36f * g.cw * sc
             val top = maxOf(ly + 2, minOf(wy, y + g.totals - 4 - per * lh))
             // the grey divider between "Amount in words" and the bank details, beside the bank rows down to 4 pt above the band's line
             pen.vLine(bx - 6f, top, y + g.totals - 4, 0.7f, MUTED)
@@ -540,6 +541,20 @@ class InvoiceSheet(val inv: J, val co: J, val rows: IntRange, val page: Int, val
         pen.shade(RectF(rx, gy, x + w, y + g.totals))
         pen.text(if (inv.str("doc_title") == "DEBIT NOTE") "NOTE TOTAL" else "GRAND TOTAL", rx + 6, gy, rightW / 2, gh, 8.5f * fs, 700)
         pen.text("₹ " + Fmt.amount(inv.num("total")), rx + rightW / 2, gy, rightW / 2 - 6, gh, 11 * fs, 700, 2)
+        if (bankTab) {
+            // the receiver's signature box and the company's signature, right of the bank details (as on the macOS and iOS bill)
+            val sw = leftW * 0.26f
+            val sx = lx + leftW - sw
+            val boxBottom = y + g.totals * 0.46f
+            if (compactPrint(co) && on("print_receiver")) {
+                pen.box(RectF(sx, y + 4, sx + sw, boxBottom), FRAME)
+                pen.text("Receiver's Signature", sx + 4, boxBottom - 10f * fs, sw - 8, 8f * fs, 6.5f * fs, color = MUTED)
+            }
+            if (on("print_signature")) {
+                pen.para(hc("For $companyName"), sx, boxBottom + 4f, sw, 7 * fs, 2, 700)
+                pen.text("Authorised Signatory", sx, y + g.totals - 4 - 8f * fs, sw, 8f * fs, 6.5f * fs, color = MUTED)
+            }
+        }
         // the line between "Amount in words" and the totals, down beside GRAND TOTAL: drawn last so the shading can't cover it
         pen.vLine(rx, y, y + g.totals, FRAME)
     }
@@ -549,7 +564,7 @@ class InvoiceSheet(val inv: J, val co: J, val rows: IntRange, val page: Int, val
         val bankL = if (bankTab) emptyList() else bankLines(co)
         val sigW = if (bankL.isEmpty()) w / 3 else 130 * g.cw
         // Settings › Printing › Receiver's signature box: beside the bank details, left of the company's signature (as iOS)
-        val recvW = if (last && compactPrint(co) && on("print_receiver")) 86 * g.cw else 0f
+        val recvW = if (!bankTab && last && compactPrint(co) && on("print_receiver")) 86 * g.cw else 0f
         val leftW = if (bankL.isEmpty()) w / 3 * 1.3f else (w - sigW - recvW) * 0.42f
         val pay = co.str("print_bank")
         var ty = top
@@ -577,7 +592,7 @@ class InvoiceSheet(val inv: J, val co: J, val rows: IntRange, val page: Int, val
             pen.vLine(rx, y + 2, y + g.foot - 2, RULE, MUTED)
             pen.text("Receiver's Signature", rx + 4, y + g.foot - 9f * fs, recvW - 8, 8f * fs, 6.5f * fs, color = MUTED)
         }
-        if (on("print_signature")) {
+        if (on("print_signature") && !bankTab) {
             // the company name wraps inside the signature box (two lines, as on iOS and macOS)
             pen.para(hc("For $companyName"), x + w - sigW, top, sigW - 2, 7 * fs, 2, 700)
             pen.text("Authorised Signatory", x + w - sigW, y + g.foot - 9f * fs, sigW - 2, 8f * fs, 6.5f * fs, align = 2, color = MUTED)
