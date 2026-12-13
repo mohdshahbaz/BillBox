@@ -601,9 +601,18 @@ fun invoicePdf(inv: J, co: J, layout: PrintLayout, into: PdfBuilder = PdfBuilder
     if (layout == PrintLayout.A4TwoUp) {
         ranges.forEachIndexed { i, r ->
             into.page(g.w, g.h * 2) { pen ->
+                // outer margin of 10 mm on every side: the two halves are scaled inside it, so a printer's
+                // non-printable edge does not clip the Original (top) or the Duplicate (bottom)
+                val mm = 10f * 72f / 25.4f
+                val k = (g.w - 2 * mm) / g.w
+                val ty = (g.h * 2 - g.h * 2 * k) / 2f
+                pen.c.save()
+                pen.c.translate(mm, ty)
+                pen.c.scale(k, k)
                 sheet(pen, r, i, ranges.size, labels[0])
                 sheet(pen, r, i, ranges.size, labels[1], g.h)
                 pen.dashed(0f, g.w, g.h + 0.5f)
+                pen.c.restore()
             }
         }
         return into

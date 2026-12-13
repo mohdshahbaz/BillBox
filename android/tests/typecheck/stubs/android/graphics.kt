@@ -30,7 +30,7 @@ class Canvas {
     fun drawText(text: String, x: Float, y: Float, paint: Paint) {}
     fun drawLine(x1: Float, y1: Float, x2: Float, y2: Float, paint: Paint) {}
     fun drawRect(r: RectF, paint: Paint) {}
-    fun save(): Int = 0; fun restore() {}; fun translate(dx: Float, dy: Float) {}
+    fun save(): Int = 0; fun restore() {}; fun translate(dx: Float, dy: Float) {}; fun scale(sx: Float, sy: Float) {}
     fun rotate(degrees: Float) {}; fun drawBitmap(b: Bitmap, src: Rect?, dst: RectF, paint: Paint?) {}
 }
 class ImageDecoder {
