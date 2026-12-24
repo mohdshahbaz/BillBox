@@ -32,7 +32,7 @@ const copyLabels = ['ORIGINAL FOR RECIPIENT', 'DUPLICATE FOR TRANSPORTER/SUPPLIE
 
 class Geo {
   static const double w = 595.276, h = 420.945; // half of A4 (portrait 595.276 x 841.89)
-  static const double m = 5; // sheet margin (kept small: more of the sheet is bill)
+  static const double m = 24; // white margin all round, 24 pt (about 8.5 mm), same as the iPhone and Mac half-sheet layout
   static const double rowH = 12, headFirst = 76, headNext = 30, tableHead = 14, foot = 22, totals = 92;
   static const double inner = h - 2 * m;
   static const halfFormat = PdfPageFormat(w, h, marginAll: 0);
